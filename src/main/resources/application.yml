@@ -9,11 +9,31 @@ spring:
   application:
     name: llm-warmer
 
+  # ===== 排除 spring-cloud-gateway 自动配置 =====
+  # 运行时 classpath 上存在 spring-cloud-gateway-server（来源待 dependency:tree 确认，
+  # 可能为内网某 starter/BOM 传递引入，或平台基础镜像注入），其 GrpcSslConfigurer
+  # 需要 io.grpc.ForwardingChannelBuilder2（gRPC 类不在 classpath），导致
+  # gatewayControllerEndpoint → webEndpointServletHandlerMapping 链式失败，Context 崩溃。
+  # llm-warmer 是纯 Spring MVC 应用，无需 Gateway，在自动装配阶段直接禁用（与 jar 来源无关）。
+  autoconfigure:
+    exclude:
+      - org.springframework.cloud.gateway.config.GatewayAutoConfiguration
+      - org.springframework.cloud.gateway.config.GatewayClassPathWarningAutoConfiguration
+      - org.springframework.cloud.gateway.config.GatewayReactiveLoadBalancerClientAutoConfiguration
+      - org.springframework.cloud.gateway.config.GatewayNoLoadBalancerClientAutoConfiguration
+
   jackson:
     time-zone: Asia/Shanghai
     date-format: yyyy-MM-dd HH:mm:ss
     serialization:
       write-dates-as-timestamps: false
+
+  # Springfox 3.0.0 兼容性：Spring Boot 2.6+ 默认 PATH_PATTERN_PARSER 会导致
+  # documentationPluginsBootstrapper 启动报 NPE / swagger-ui 扫不到接口，
+  # 必须显式切回 ANT_PATH_MATCHER。
+  mvc:
+    pathmatch:
+      matching-strategy: ANT_PATH_MATCHER
 
 # ===== 数据源（Venus/Druid，配置由 Apollo tdsql_datasource_config 命名空间下发）=====
 datasource:
@@ -28,26 +48,8 @@ mybatis-plus:
     db-config:
       id-type: auto
 
-# ===== Swagger UI =====
-springdoc:
-  swagger-ui:
-    path: /swagger-ui.html
-    tags-sorter: alpha
-  api-docs:
-    path: /v3/api-docs
-
 # ===== 调度节点控制 =====
 # 生产环境通过 K8s env WARM_SCHEDULER_ENABLED=true 注入到跑批区，业务区保持默认 false
 warm:
   scheduler:
     enabled: ${WARM_SCHEDULER_ENABLED:false}
-
-# ===== Actuator =====
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health,info,metrics
-  endpoint:
-    health:
-      show-details: always

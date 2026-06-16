@@ -11,15 +11,15 @@ import com.pab.ficc.ibp.modelgate.server.engine.WarmExecutionEngine;
 import com.pab.ficc.ibp.modelgate.server.mapper.WarmTaskMapper;
 import com.pab.ficc.ibp.modelgate.server.scheduler.DynamicTaskScheduler;
 import com.pab.ficc.ibp.modelgate.server.service.WarmTaskService;
-import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.tags.Tag;
+import io.swagger.annotations.Api;
+import io.swagger.annotations.ApiOperation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
 import javax.validation.Valid;
 import java.util.List;
 
-@Tag(name = "预热任务管理")
+@Api(tags = "预热任务管理")
 @RestController
 @RequestMapping("/api/tasks")
 @RequiredArgsConstructor
@@ -30,7 +30,8 @@ public class WarmTaskController {
     private final DynamicTaskScheduler dynamicScheduler;
     private final WarmExecutionEngine executionEngine;
 
-    @Operation(summary = "新增预热任务")
+    /** 新增预热任务，创建后若 enabled=1 立即注册调度 */
+    @ApiOperation("新增预热任务")
     @PostMapping("/create")
     public Result<Long> create(@Valid @RequestBody CreateTaskRequest req) {
         Long id = taskService.create(req);
@@ -41,7 +42,8 @@ public class WarmTaskController {
         return Result.ok(id);
     }
 
-    @Operation(summary = "更新预热任务（id 放在请求体中，自动重新调度）")
+    /** 更新预热任务（id 放在请求体中），自动取消旧调度并按新配置重新注册 */
+    @ApiOperation("更新预热任务（id 放在请求体中，自动重新调度）")
     @PostMapping("/update")
     public Result<Void> update(@Valid @RequestBody UpdateTaskRequest req) {
         taskService.update(req);
@@ -53,7 +55,8 @@ public class WarmTaskController {
         return Result.ok();
     }
 
-    @Operation(summary = "删除预热任务")
+    /** 删除预热任务，先取消调度再删除记录 */
+    @ApiOperation("删除预热任务")
     @PostMapping("/delete")
     public Result<Void> delete(@RequestParam Long id) {
         dynamicScheduler.cancel(id);
@@ -61,19 +64,22 @@ public class WarmTaskController {
         return Result.ok();
     }
 
-    @Operation(summary = "查询单个任务")
+    /** 查询单个任务详情 */
+    @ApiOperation("查询单个任务")
     @GetMapping("/detail")
     public Result<WarmTaskVO> detail(@RequestParam Long id) {
         return Result.ok(taskService.getById(id));
     }
 
-    @Operation(summary = "查询所有任务")
+    /** 查询所有任务列表 */
+    @ApiOperation("查询所有任务")
     @GetMapping("/list")
     public Result<List<WarmTaskVO>> list() {
         return Result.ok(taskService.listAll());
     }
 
-    @Operation(summary = "手动立即触发任务")
+    /** 手动立即触发任务（绕过 cron，直接执行一次） */
+    @ApiOperation("手动立即触发任务")
     @PostMapping("/trigger")
     public Result<Void> trigger(@RequestParam Long id) {
         WarmTask task = taskMapper.selectById(id);
@@ -83,20 +89,23 @@ public class WarmTaskController {
         return Result.ok();
     }
 
-    @Operation(summary = "手动停止运行中的任务")
+    /** 手动停止运行中的任务 */
+    @ApiOperation("手动停止运行中的任务")
     @PostMapping("/stop")
     public Result<Void> stop(@RequestParam Long id) {
         executionEngine.stop(id);
         return Result.ok();
     }
 
-    @Operation(summary = "查询任务当前运行状态")
+    /** 查询任务当前是否在运行 */
+    @ApiOperation("查询任务当前运行状态")
     @GetMapping("/running")
     public Result<Boolean> running(@RequestParam Long id) {
         return Result.ok(executionEngine.isRunning(id));
     }
 
-    @Operation(summary = "查询运行中任务的实时统计数据")
+    /** 查询运行中任务的实时统计数据（前端轮询用） */
+    @ApiOperation("查询运行中任务的实时统计数据")
     @GetMapping("/live-stats")
     public Result<LiveStatsVO> liveStats(@RequestParam Long id) {
         return Result.ok(executionEngine.getLiveStats(id));

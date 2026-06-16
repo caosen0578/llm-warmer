@@ -7,8 +7,8 @@ import com.pab.ficc.ibp.modelgate.server.domain.vo.TestResponseVO;
 import com.pab.ficc.ibp.modelgate.server.engine.CallResult;
 import com.pab.ficc.ibp.modelgate.server.engine.LlmHttpClient;
 import com.pab.ficc.ibp.modelgate.server.service.ModelEndpointService;
-import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.tags.Tag;
+import io.swagger.annotations.Api;
+import io.swagger.annotations.ApiOperation;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.*;
 import javax.validation.Valid;
 
 @Slf4j
-@Tag(name = "测试接口")
+@Api(tags = "测试接口")
 @RestController
 @RequestMapping("/api/test")
 @RequiredArgsConstructor
@@ -25,7 +25,8 @@ public class TestController {
     private final LlmHttpClient llmHttpClient;
     private final ModelEndpointService endpointService;
 
-    @Operation(summary = "发起单次测试请求，完整记录请求体和响应内容")
+    /** 发起单次测试请求，完整记录请求体和响应内容，便于验证端点连通性 */
+    @ApiOperation("发起单次测试请求，完整记录请求体和响应内容")
     @PostMapping("/request")
     public Result<TestResponseVO> testRequest(@Valid @RequestBody TestRequestDTO req) {
         ModelEndpoint endpoint = endpointService.getEntityById(req.getEndpointId());

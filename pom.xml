@@ -15,14 +15,14 @@
     <artifactId>llm-warmer</artifactId>
     <version>1.0.0-SNAPSHOT</version>
     <name>LlmWarmer</name>
-    <description>LLM Warm-up Scheduler �?GPU utilization improvement tool</description>
+    <description>LLM Warm-up Scheduler - GPU utilization improvement tool</description>
 
     <properties>
         <java.version>17</java.version>
         <apollo.version>2.3.0</apollo.version>
         <mybatis-plus.version>3.5.9</mybatis-plus.version>
         <mysql.version>8.0.30</mysql.version>
-        <springdoc.version>1.7.0</springdoc.version>
+        <springfox.version>2.9.2</springfox.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     </properties>
@@ -41,7 +41,7 @@
             <version>${apollo.version}</version>
         </dependency>
 
-        <!-- ===== MyBatis Plus（持久化，内�?Druid，排�?HikariCP�?===== -->
+        <!-- ===== MyBatis Plus（持久化，内网 Venus/Druid，排除 HikariCP）===== -->
         <dependency>
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-boot-starter</artifactId>
@@ -59,29 +59,30 @@
             <version>${mysql.version}</version>
         </dependency>
 
-        <!-- ===== Redis（内网 CacheProvider，集群配置由 Apollo 下发） ===== -->
+        <!-- ===== Redis（内网 CacheProvider，集群配置由 Apollo 下发）===== -->
         <dependency>
             <groupId>com.pab.framework</groupId>
             <artifactId>redis</artifactId>
         </dependency>
 
-        <!-- ===== OkHttp（调�?LLM API�?===== -->
+        <!-- ===== OkHttp（调用 LLM API）===== -->
         <dependency>
             <groupId>com.squareup.okhttp3</groupId>
             <artifactId>okhttp</artifactId>
         </dependency>
 
-        <!-- ===== Swagger UI（springdoc 1.x 对应 Spring Boot 2.x�?===== -->
+        <!-- ===== Swagger（Springfox 2.9.2，文档与调试页 /swagger-ui.html）===== -->
+        <!-- Springfox 2.x 无 boot-starter，需 swagger2 + swagger-ui 两个包，并配 @EnableSwagger2。 -->
+        <!-- 与 Spring Boot 2.6+ 共用时需 ant_path_matcher，否则 documentationPluginsBootstrapper 启动 NPE（见 application.yml）。 -->
         <dependency>
-            <groupId>org.springdoc</groupId>
-            <artifactId>springdoc-openapi-ui</artifactId>
-            <version>${springdoc.version}</version>
+            <groupId>io.springfox</groupId>
+            <artifactId>springfox-swagger2</artifactId>
+            <version>${springfox.version}</version>
         </dependency>
-
-        <!-- ===== Actuator ===== -->
         <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-actuator</artifactId>
+            <groupId>io.springfox</groupId>
+            <artifactId>springfox-swagger-ui</artifactId>
+            <version>${springfox.version}</version>
         </dependency>
 
         <!-- ===== 参数校验 ===== -->
@@ -100,13 +101,6 @@
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
-            <optional>true</optional>
-        </dependency>
-
-        <!-- ===== 配置处理器（IDE 自动提示�?===== -->
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-configuration-processor</artifactId>
             <optional>true</optional>
         </dependency>
 

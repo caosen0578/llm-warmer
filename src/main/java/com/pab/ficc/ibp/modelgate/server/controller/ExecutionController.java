@@ -7,8 +7,8 @@ import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTask;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.TaskExecutionVO;
 import com.pab.ficc.ibp.modelgate.server.mapper.TaskExecutionMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.WarmTaskMapper;
-import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.tags.Tag;
+import io.swagger.annotations.Api;
+import io.swagger.annotations.ApiOperation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -17,7 +17,7 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-@Tag(name = "执行历史")
+@Api(tags = "执行历史")
 @RestController
 @RequestMapping("/api/executions")
 @RequiredArgsConstructor
@@ -26,7 +26,11 @@ public class ExecutionController {
     private final TaskExecutionMapper executionMapper;
     private final WarmTaskMapper taskMapper;
 
-    @Operation(summary = "查询任务执行历史（按任务 ID 筛选）")
+    /**
+     * 查询任务执行历史。
+     * taskId 可选，不传则返回全局最近记录；limit 最大 500，防止大量数据打满内存。
+     */
+    @ApiOperation("查询任务执行历史（按任务 ID 筛选）")
     @GetMapping("/list")
     public Result<List<TaskExecutionVO>> list(@RequestParam(required = false) Long taskId,
                                               @RequestParam(defaultValue = "50") int limit) {
@@ -39,6 +43,7 @@ public class ExecutionController {
         List<TaskExecution> executions = executionMapper.selectList(wrapper);
         if (executions.isEmpty()) return Result.ok(List.of());
 
+        // 批量查询关联任务名称，避免 N+1
         List<Long> taskIds = executions.stream().map(TaskExecution::getTaskId).distinct().collect(Collectors.toList());
         Map<Long, WarmTask> taskMap = taskMapper.selectBatchIds(taskIds)
                 .stream().collect(Collectors.toMap(WarmTask::getId, Function.identity()));

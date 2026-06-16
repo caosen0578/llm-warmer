@@ -121,7 +121,7 @@
 | MyBatis Plus | 3.5.9 | |
 | Apollo | 2.3.0 | 配置中心 |
 | OkHttp | 4.x（Boot 管理） | LLM HTTP 调用，连接池 128，maxRequestsPerHost 512 |
-| springdoc-openapi-ui | 1.7.0 | Swagger UI，Spring Boot 2.x 对应版本 |
+| springfox-boot-starter | 3.0.0 | Swagger UI（Swagger 2 注解 @Api/@ApiOperation），需配 ant_path_matcher |
 | com.pab.framework:redis | 内网统一版本 | 分布式调度锁，**禁止引入 spring-boot-starter-data-redis** |
 | 数据源 | VenusDataSourceBean | 内网 TDSQL，排除 HikariCP |
 
@@ -357,17 +357,25 @@ public OkHttpClient okHttpClient() {
 
 > 若 modelgate 已有 OkHttpClient Bean，确认连接池配置能满足预热高并发，或单独注册一个 `@Bean("warmHttpClient")` 并在 `LlmHttpClient` 中用 `@Qualifier` 区分。
 
-### 7.4 Swagger 分组（可选）
+### 7.4 Swagger 分组（可选，Springfox 3.0.0）
 
 ```java
 @Bean
-public GroupedOpenApi warmerApiGroup() {
-    return GroupedOpenApi.builder()
-            .group("llm-warmer")
-            .pathsToMatch("/api/tasks/**", "/api/executions/**", "/api/test/**")
+public Docket warmerApiDocket() {
+    return new Docket(DocumentationType.OAS_30)
+            .groupName("llm-warmer")
+            .select()
+            .apis(RequestHandlerSelectors.basePackage(
+                    "com.pab.ficc.ibp.modelgate.server.controller"))
+            .paths(PathSelectors.any())
             .build();
 }
 ```
+
+> Springfox 3.0.0 在 Spring Boot 2.6+ 下必须配合
+> `spring.mvc.pathmatch.matching-strategy: ANT_PATH_MATCHER`，否则
+> `documentationPluginsBootstrapper` 启动报 NPE。
+> UI 访问路径为 `/swagger-ui/index.html`（区别于 2.x 的 `/swagger-ui.html`）。
 
 ### 7.5 application.yml 新增配置
 
