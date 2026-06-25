@@ -2,7 +2,8 @@ package com.pab.ficc.ibp.modelgate.server.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pab.ficc.ibp.modelgate.server.common.BusinessException;
+import com.pab.ficc.cus.tool.exception.BizException;
+import com.pab.ficc.ibp.modelgate.server.common.ResultCodes;
 import com.pab.ficc.ibp.modelgate.server.domain.dto.CreateEndpointRequest;
 import com.pab.ficc.ibp.modelgate.server.domain.dto.UpdateEndpointRequest;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpoint;
@@ -81,7 +82,7 @@ public class ModelEndpointServiceImpl implements ModelEndpointService {
     /** 查询端点，不存在则抛 404 业务异常 */
     private ModelEndpoint requireEndpoint(Long id) {
         ModelEndpoint endpoint = endpointMapper.selectById(id);
-        if (endpoint == null) throw new BusinessException(404, "模型端点不存在: " + id);
+        if (endpoint == null) throw new BizException(ResultCodes.NOT_FOUND, "模型端点不存在: " + id);
         return endpoint;
     }
 

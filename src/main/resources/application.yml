@@ -28,12 +28,6 @@ spring:
     serialization:
       write-dates-as-timestamps: false
 
-  # Springfox 3.0.0 兼容性：Spring Boot 2.6+ 默认 PATH_PATTERN_PARSER 会导致
-  # documentationPluginsBootstrapper 启动报 NPE / swagger-ui 扫不到接口，
-  # 必须显式切回 ANT_PATH_MATCHER。
-  mvc:
-    pathmatch:
-      matching-strategy: ANT_PATH_MATCHER
 
 # ===== 数据源（Venus/Druid，配置由 Apollo tdsql_datasource_config 命名空间下发）=====
 datasource:
@@ -47,6 +41,14 @@ mybatis-plus:
   global-config:
     db-config:
       id-type: auto
+
+# ===== SpringDoc OpenAPI 文档（springdoc-openapi-ui 1.7.0）=====
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html    # 重定向至 /swagger-ui/index.html
+    tags-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
 
 # ===== 调度节点控制 =====
 # 生产环境通过 K8s env WARM_SCHEDULER_ENABLED=true 注入到跑批区，业务区保持默认 false

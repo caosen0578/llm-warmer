@@ -1,48 +1,31 @@
 package com.pab.ficc.ibp.modelgate.server.config;
 
+import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.info.Info;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import springfox.documentation.builders.ApiInfoBuilder;
-import springfox.documentation.builders.PathSelectors;
-import springfox.documentation.builders.RequestHandlerSelectors;
-import springfox.documentation.service.ApiInfo;
-import springfox.documentation.spi.DocumentationType;
-import springfox.documentation.spring.web.plugins.Docket;
 
 /**
- * Springfox 3.0.0 Swagger 配置。
+ * SpringDoc OpenAPI 文档配置（对应 Spring Boot 2.x 使用 springdoc-openapi-ui 1.7.0）。
  *
- * <p>springfox-boot-starter 已自动启用文档功能，此处提供自定义 Docket：
- * <ul>
- *   <li>仅扫描本项目 controller 包，避免把内网框架的内置接口混入文档；</li>
- *   <li>设置 ApiInfo 基本信息。</li>
- * </ul>
+ * <p>SpringDoc 无需 {@code @EnableSwagger2} 或 Docket，自动扫描 controller 包生成文档。
+ * 此处仅声明 {@link OpenAPI} Bean 以定制标题、描述、版本等基础信息。
  *
- * <p>访问地址：{@code /swagger-ui/index.html}（Springfox 3.x 路径，区别于 2.x 的 /swagger-ui.html）。
+ * <p>访问地址：{@code /swagger-ui.html}（重定向至 /swagger-ui/index.html）。
  *
- * <p>注意：Springfox 3.0.0 在 Spring Boot 2.6+ 下需配合
- * {@code spring.mvc.pathmatch.matching-strategy=ANT_PATH_MATCHER}（见 application.yml）。
+ * <p>注解体系使用 OpenAPI 3 的 {@code io.swagger.v3.oas.annotations.*}：
+ * {@code @Tag}（类级别，替代 Springfox 的 @Api）、
+ * {@code @Operation}（方法级别，替代 @ApiOperation）。
  */
 @Configuration
 public class SwaggerConfig {
 
     @Bean
-    public Docket warmerApiDocket() {
-        return new Docket(DocumentationType.OAS_30)
-                .apiInfo(apiInfo())
-                .select()
-                // 只扫描本项目 controller 包，排除框架内置端点
-                .apis(RequestHandlerSelectors.basePackage(
-                        "com.pab.ficc.ibp.modelgate.server.controller"))
-                .paths(PathSelectors.any())
-                .build();
-    }
-
-    private ApiInfo apiInfo() {
-        return new ApiInfoBuilder()
-                .title("LLM Warmer API")
-                .description("GPU 利用率治理工具 - 模型预热调度接口")
-                .version("1.0.0")
-                .build();
+    public OpenAPI warmerOpenAPI() {
+        return new OpenAPI()
+                .info(new Info()
+                        .title("LLM Warmer API")
+                        .description("GPU 利用率治理工具 - 模型预热调度接口")
+                        .version("1.0.0"));
     }
 }

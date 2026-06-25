@@ -22,7 +22,7 @@
         <apollo.version>2.3.0</apollo.version>
         <mybatis-plus.version>3.5.9</mybatis-plus.version>
         <mysql.version>8.0.30</mysql.version>
-        <springfox.version>2.9.2</springfox.version>
+        <springdoc.version>1.7.0</springdoc.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     </properties>
@@ -71,18 +71,14 @@
             <artifactId>okhttp</artifactId>
         </dependency>
 
-        <!-- ===== Swagger（Springfox 2.9.2，文档与调试页 /swagger-ui.html）===== -->
-        <!-- Springfox 2.x 无 boot-starter，需 swagger2 + swagger-ui 两个包，并配 @EnableSwagger2。 -->
-        <!-- 与 Spring Boot 2.6+ 共用时需 ant_path_matcher，否则 documentationPluginsBootstrapper 启动 NPE（见 application.yml）。 -->
+        <!-- ===== SpringDoc OpenAPI UI（对应 Spring Boot 2.x，提供 /swagger-ui.html 文档页）===== -->
+        <!-- SpringDoc 1.x 对应 Boot 2.x；无需 @EnableSwagger2 或 Docket，自动装配。 -->
+        <!-- 注解体系：io.swagger.v3.oas.annotations.*（@Tag / @Operation），即 OpenAPI 3 注解。 -->
+        <!-- 与 Spring Boot 2.6+ 兼容，不需要 ANT_PATH_MATCHER 路径匹配策略。 -->
         <dependency>
-            <groupId>io.springfox</groupId>
-            <artifactId>springfox-swagger2</artifactId>
-            <version>${springfox.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>io.springfox</groupId>
-            <artifactId>springfox-swagger-ui</artifactId>
-            <version>${springfox.version}</version>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-ui</artifactId>
+            <version>${springdoc.version}</version>
         </dependency>
 
         <!-- ===== 参数校验 ===== -->

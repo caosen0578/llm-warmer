@@ -2,7 +2,8 @@ package com.pab.ficc.ibp.modelgate.server.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.pab.ficc.ibp.modelgate.server.common.BusinessException;
+import com.pab.ficc.cus.tool.exception.BizException;
+import com.pab.ficc.ibp.modelgate.server.common.ResultCodes;
 import com.pab.ficc.ibp.modelgate.server.domain.dto.CreateTaskRequest;
 import com.pab.ficc.ibp.modelgate.server.domain.dto.UpdateTaskRequest;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpoint;
@@ -31,7 +32,7 @@ public class WarmTaskServiceImpl implements WarmTaskService {
     public Long create(CreateTaskRequest req) {
         // 创建前校验端点是否存在
         if (endpointMapper.selectById(req.getEndpointId()) == null) {
-            throw new BusinessException("端点不存在: " + req.getEndpointId());
+            throw new BizException(ResultCodes.NOT_FOUND, "端点不存在: " + req.getEndpointId());
         }
         WarmTask task = new WarmTask();
         task.setName(req.getName());
@@ -54,7 +55,7 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         WarmTask task = requireTask(req.getId());
         // 运行中的任务禁止修改，防止配置与实际执行不一致
         if ("RUNNING".equals(task.getStatus())) {
-            throw new BusinessException("任务运行中，不可修改");
+            throw new BizException(ResultCodes.BIZ_ERROR, "任务运行中，不可修改");
         }
         // 只更新请求中非 null 的字段（局部更新语义）
         if (req.getName() != null)            task.setName(req.getName());
@@ -74,7 +75,7 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         WarmTask task = requireTask(id);
         // 运行中的任务禁止删除，需先手动停止
         if ("RUNNING".equals(task.getStatus())) {
-            throw new BusinessException("任务运行中，请先停止后再删除");
+            throw new BizException(ResultCodes.BIZ_ERROR, "任务运行中，请先停止后再删除");
         }
         taskMapper.deleteById(id);
     }
@@ -122,7 +123,7 @@ public class WarmTaskServiceImpl implements WarmTaskService {
     /** 查询任务，不存在则抛 404 业务异常 */
     private WarmTask requireTask(Long id) {
         WarmTask task = taskMapper.selectById(id);
-        if (task == null) throw new BusinessException(404, "任务不存在: " + id);
+        if (task == null) throw new BizException(ResultCodes.NOT_FOUND, "任务不存在: " + id);
         return task;
     }
 

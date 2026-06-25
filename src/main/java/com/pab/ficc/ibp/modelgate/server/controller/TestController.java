@@ -1,14 +1,14 @@
 package com.pab.ficc.ibp.modelgate.server.controller;
 
-import com.pab.ficc.ibp.modelgate.server.common.Result;
+import com.pab.ficc.cus.web.result.Result;
 import com.pab.ficc.ibp.modelgate.server.domain.dto.TestRequestDTO;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpoint;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.TestResponseVO;
 import com.pab.ficc.ibp.modelgate.server.engine.CallResult;
 import com.pab.ficc.ibp.modelgate.server.engine.LlmHttpClient;
 import com.pab.ficc.ibp.modelgate.server.service.ModelEndpointService;
-import io.swagger.annotations.Api;
-import io.swagger.annotations.ApiOperation;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.*;
 import javax.validation.Valid;
 
 @Slf4j
-@Api(tags = "测试接口")
+@Tag(name = "测试接口")
 @RestController
 @RequestMapping("/api/test")
 @RequiredArgsConstructor
@@ -26,7 +26,7 @@ public class TestController {
     private final ModelEndpointService endpointService;
 
     /** 发起单次测试请求，完整记录请求体和响应内容，便于验证端点连通性 */
-    @ApiOperation("发起单次测试请求，完整记录请求体和响应内容")
+    @Operation(summary = "发起单次测试请求，完整记录请求体和响应内容")
     @PostMapping("/request")
     public Result<TestResponseVO> testRequest(@Valid @RequestBody TestRequestDTO req) {
         ModelEndpoint endpoint = endpointService.getEntityById(req.getEndpointId());
@@ -50,6 +50,6 @@ public class TestController {
         vo.setResponseBody(result.responseBody());
         vo.setLatencyMs(result.latencyMs());
         vo.setErrorMessage(result.errorMessage());
-        return Result.ok(vo);
+        return Result.success(vo);
     }
 }

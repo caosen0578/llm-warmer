@@ -667,7 +667,8 @@ async function api(method, path, body) {
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(base() + path, opts);
   const json = await res.json();
-  if (json.code !== 0) throw new Error(json.message || '请求失败');
+  // 行内统一返回格式：resultCode==="00000000" 为成功，失败信息在 resultMessage
+  if (json.resultCode !== '00000000') throw new Error(json.resultMessage || '请求失败');
   return json.data;
 }
 

@@ -121,7 +121,7 @@
 | MyBatis Plus | 3.5.9 | |
 | Apollo | 2.3.0 | 配置中心 |
 | OkHttp | 4.x（Boot 管理） | LLM HTTP 调用，连接池 128，maxRequestsPerHost 512 |
-| springfox-boot-starter | 3.0.0 | Swagger UI（Swagger 2 注解 @Api/@ApiOperation），需配 ant_path_matcher |
+| springdoc-openapi-ui | 1.7.0 | SpringDoc OpenAPI UI（OpenAPI 3 注解 `@Tag`/`@Operation`），访问 `/swagger-ui.html`，无需 `ant_path_matcher` |
 | com.pab.framework:redis | 内网统一版本 | 分布式调度锁，**禁止引入 spring-boot-starter-data-redis** |
 | 数据源 | VenusDataSourceBean | 内网 TDSQL，排除 HikariCP |
 
@@ -158,17 +158,73 @@ Update 类 DTO 必须包含 `@NotNull private Long id` 字段。
 
 ### 4.4 返回值规范
 
-统一使用 `Result<T>` 包装：
+统一使用行内框架 `com.pab.ficc.cus.web.result.Result<T>` 包装：
 
 ```json
-{ "code": 0, "message": "success", "data": {}, "timestamp": 1717000000000 }
+{
+  "resultCode":    "00000000",
+  "resultMessage": "操作成功",
+  "data":          {},
+  "requestId":     "abc123",
+  "requestTime":   "2026-06-23 10:00:00.000",
+  "logTraceId":    "xyz789"
+}
 ```
 
-`code=0` 为成功，非 0 为失败（400=业务异常，500=系统异常）。
+**返回码约定**（见 `common/ResultCodes.java`）：
 
-### 4.5 编码规范
+| 常量 | 值 | 含义 |
+|---|---|---|
+| `ResultCodes.SUCCESS` | `00000000` | 成功（框架 `BIZ_SUCCESS`） |
+| `ResultCodes.BIZ_ERROR` | `00000400` | 业务校验失败（状态不允许、参数非法等） |
+| `ResultCodes.NOT_FOUND` | `00000404` | 资源不存在 |
+| `ResultCodes.SYS_ERROR` | `00000500` | 系统内部异常 |
 
-- 所有源文件统一 **UTF-8 无 BOM**
+**正确用法：**
+```java
+// Controller — 成功
+return Result.success(data);
+return Result.success(null);   // 写操作无数据返回
+
+// Service — 业务异常（被 GlobalExceptionHandler 捕获后统一转 Result）
+throw new BizException(ResultCodes.NOT_FOUND, "任务不存在: " + id);
+throw new BizException(ResultCodes.BIZ_ERROR, "任务运行中，不可修改");
+```
+
+> `requestId` / `requestTime` / `logTraceId` 由框架从 MDC 自动填充，无需手动设置。
+> 若行内有统一错误码目录（`IResultCode` 枚举），可替换 `ResultCodes` 字符串常量，
+> 改用 `Result.fail(IResultCode)` / `new BizException(IResultCode)` 方式。
+
+### 4.5 Spring Cloud Gateway 排除
+
+内网框架传递依赖了 `spring-cloud-gateway-server`，其 `GrpcSslConfigurer` 在初始化时需要 `io.grpc.ForwardingChannelBuilder2`（gRPC 类不在 classpath），导致以下启动失败链：
+
+```
+GrpcSslConfigurer 加载失败
+  → GatewayAutoConfiguration 失败
+    → gatewayControllerEndpoint 失败
+      → webEndpointServletHandlerMapping 失败
+        → Spring Context 整体崩溃
+```
+
+llm-warmer 是纯 Spring MVC 应用，无需 Gateway，在 `application.yml` 显式排除：
+
+```yaml
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.cloud.gateway.config.GatewayAutoConfiguration
+      - org.springframework.cloud.gateway.config.GatewayClassPathWarningAutoConfiguration
+      - org.springframework.cloud.gateway.config.GatewayReactiveLoadBalancerClientAutoConfiguration
+      - org.springframework.cloud.gateway.config.GatewayNoLoadBalancerClientAutoConfiguration
+```
+
+> 此配置作用于 Spring Boot 自动装配阶段，与 jar 的传递依赖来源无关，是最可靠的屏蔽手段。
+> 合并到 modelgate 后，若 modelgate 本身也遇到此问题，同样在其 `application.yml` 添加即可。
+
+### 4.6 编码规范
+
+- 所有源文件统一 **UTF-8 无 BOM**（原已有乱码风险，已通过 `.editorconfig` + pom 编译配置固化）
 - 项目根目录已有 `.editorconfig` 约束，IDEA / VSCode 均可自动生效
 - `pom.xml` 已声明 `project.build.sourceEncoding=UTF-8`
 
@@ -232,6 +288,10 @@ Redis 连接由 `com.pab.framework:redis` 框架管理，配置通过 Apollo 对
 ---
 
 ## 六、数据库表结构
+
+> ⚠️ **投产须手动建表**：数据源使用内网 `VenusDataSourceBean`（非 Spring 托管）且已排除
+> `DataSourceAutoConfiguration`，因此 `src/main/resources/db/schema.sql` **不会自动执行**，
+> 仅作参考 DDL。上线前需在目标库手动创建 `model_endpoint`、`warm_task`、`task_execution` 三张表。
 
 ```sql
 -- 模型端点
@@ -307,7 +367,7 @@ com.pab.ficc.ibp.modelgate.server
 ├── engine/              WarmExecutionEngine, LlmHttpClient, CallResult
 ├── scheduler/           DynamicTaskScheduler
 ├── config/              SchedulerConfig, HttpClientConfig, TdsqlMybatisPlusConfig, ServiceConfiguration
-└── common/              Result, BusinessException, GlobalExceptionHandler
+└── common/              ResultCodes, GlobalExceptionHandler（Result/BizException 用行内框架）
 ```
 
 ### 7.2 ModelEndpoint 实体合并
@@ -357,29 +417,39 @@ public OkHttpClient okHttpClient() {
 
 > 若 modelgate 已有 OkHttpClient Bean，确认连接池配置能满足预热高并发，或单独注册一个 `@Bean("warmHttpClient")` 并在 `LlmHttpClient` 中用 `@Qualifier` 区分。
 
-### 7.4 Swagger 分组（可选，Springfox 3.0.0）
+### 7.4 SpringDoc 分组（可选）
+
+合并后可用 SpringDoc 的 `GroupedOpenApi` 为 llm-warmer 单独建一个分组，避免与 modelgate 原有接口混在一起：
 
 ```java
 @Bean
-public Docket warmerApiDocket() {
-    return new Docket(DocumentationType.OAS_30)
-            .groupName("llm-warmer")
-            .select()
-            .apis(RequestHandlerSelectors.basePackage(
-                    "com.pab.ficc.ibp.modelgate.server.controller"))
-            .paths(PathSelectors.any())
+public GroupedOpenApi warmerApiGroup() {
+    return GroupedOpenApi.builder()
+            .group("llm-warmer")
+            .packagesToScan("com.pab.ficc.ibp.modelgate.server.controller")
             .build();
 }
 ```
 
-> Springfox 3.0.0 在 Spring Boot 2.6+ 下必须配合
-> `spring.mvc.pathmatch.matching-strategy: ANT_PATH_MATCHER`，否则
-> `documentationPluginsBootstrapper` 启动报 NPE。
-> UI 访问路径为 `/swagger-ui/index.html`（区别于 2.x 的 `/swagger-ui.html`）。
+访问路径：`/swagger-ui.html`（页面左上角下拉可切换分组）。
+
+> SpringDoc 无需 `Docket`、无需 `@EnableSwagger2`、无需 `ANT_PATH_MATCHER`，
+> 自动扫描 classpath 上的 `@Tag` / `@Operation` 注解生成文档。
+> SpringDoc 1.x 对应 Spring Boot 2.x；若合并后 modelgate 升级到 Boot 3.x，
+> 需同步升级到 `springdoc-openapi-starter-webmvc-ui` 2.x。
 
 ### 7.5 application.yml 新增配置
 
 ```yaml
+spring:
+  # 排除内网框架传递引入的 spring-cloud-gateway 自动配置（见 4.5 节说明）
+  autoconfigure:
+    exclude:
+      - org.springframework.cloud.gateway.config.GatewayAutoConfiguration
+      - org.springframework.cloud.gateway.config.GatewayClassPathWarningAutoConfiguration
+      - org.springframework.cloud.gateway.config.GatewayReactiveLoadBalancerClientAutoConfiguration
+      - org.springframework.cloud.gateway.config.GatewayNoLoadBalancerClientAutoConfiguration
+
 warm:
   scheduler:
     enabled: ${WARM_SCHEDULER_ENABLED:false}
@@ -418,8 +488,10 @@ public class ModelGateApplication { ... }
 - [ ] 业务区 Deployment 不设置该变量（默认 false）
 - [ ] 确认跑批区与业务区共用同一个 Redis 集群（锁需要跨节点可见）
 
-**可选**
-- [ ] Swagger `GroupedOpenApi` 分组 Bean 注册
+**Swagger**
+- [ ] 确认 modelgate 已有 `springdoc-openapi-ui 1.7.0` 依赖（Boot 2.x）
+- [ ] `application.yml` 添加 spring-cloud-gateway `autoconfigure.exclude`（见 4.5 节）
+- [ ] （可选）注册 `GroupedOpenApi` Bean 分组（见 7.4）
 
 ---
 
@@ -448,6 +520,18 @@ public class ModelGateApplication { ... }
 ### 8.4 OkHttp 连接池
 
 已配置 `maxRequestsPerHost=512`，连接池 128 个连接。若单个模型端点 TPS 很高，可适当调大 `ConnectionPool` 第一个参数（最大空闲连接数）。
+
+### 8.5 CacheProvider 本地桩类（已知风险，待清理）
+
+`src/main/java/com/pab/framework/redis/CacheProvider.java` 是**本地编译用源码桩**（方法签名由 `CacheProvider.class` 反编译而来），用于在缺少内网 redis jar 的机器上本地编译。
+
+**风险**：投产时内网 `com.pab.framework:redis` jar 提供**同包同名**的真接口与实现，二者并存时：
+- 编译产物 `target/classes` 中的桩类会覆盖 jar 中的真接口（classes 优先于 lib）；
+- jar 的实现/自动装配按真接口编译，运行时却链接到桩接口，若真接口存在桩里没有的方法将抛 `NoSuchMethodError` / `LinkageError`。
+
+**当前状态**：经核对，本项目实际仅调用 `set(key, value, SetParams)`、`eval(script, keys, args)` 两个方法，桩与真 jar 此处签名一致，暂可运行。
+
+**建议**：后续合并到 modelgate 或条件允许时**删除此桩文件**，完全依赖内网真 jar；本项目所用的 `venus` / `cus` 等内网类均未造桩，本地编译本就依赖内网仓库，故此桩并非必需。
 
 ---
 
