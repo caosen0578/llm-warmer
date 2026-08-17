@@ -58,11 +58,13 @@ MYSQLJAR="C:\Users\caose\.m2\repository\mysql\mysql-connector-java\8.0.30\mysql-
 
 ## 合并内网时的还原清单
 
-1. 删除 `src/main/java/com/pab/framework/redis/CacheProvider.java`（本地接口）与 `config/RedisConfig.java`
-   （本地 `JedisCacheProvider` 实现），改用内网 `com.pab.framework:redis` 真实依赖自动装配的 `CacheProvider`；
-2. **决定是否恢复 Venus 数据源**：当前 `ServiceConfiguration` 是简化版标准 JDBC 直连，若内网要求走 Venus，
-   需重新引入 `@Profile` 分流或直接改回 `VenusDataSourceBean`；
-3. `pom.xml`：`com.pab.framework:redis` 删除 `<version>local-stub</version>`；取消注释恢复 framework-bom 导入；
-   `jedis` 显式版本视内网 BOM 去留；`ibp-*` 依赖版本视内网 BOM 托管；
-4. `.run/`、本 `local-stub/` 目录均为本地专用，按需移除；
+> 内网走 Venus / 内网 Redis SDK，这些配置类内网侧**已经现成实现**；合并方式是把业务代码
+> （controller/service/entity/mapper/engine/scheduler 等）拷贝进内网工程，下面这些本地专用配置类
+> **不拷贝过去**，无需在本项目内做恢复/还原动作。
+
+1. 不拷贝 `src/main/java/com/pab/framework/redis/CacheProvider.java`（本地接口）与 `config/RedisConfig.java`
+   （本地 `JedisCacheProvider` 实现），业务代码对 `CacheProvider` 的注入直接对接内网已有真实 Bean；
+2. 不拷贝 `ServiceConfiguration`（本地标准 JDBC 直连），内网走已有的 Venus 数据源装配；
+3. `pom.xml` 不拷贝，内网工程走自己的 `framework-bom` 依赖管理；
+4. `.run/`、本 `local-stub/` 目录均为本地专用，本就不进入拷贝范围；
 5. `mybatis-plus-jsqlparser` 视内网 mybatis-plus 版本决定去留（3.5.9+ 分页拦截器在该构件里）。

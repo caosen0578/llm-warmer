@@ -145,6 +145,11 @@
 **多环境差异**：不再靠 `--spring.profiles.active=xxx` 切换整套 Bean 装配，而是让**部署环境的 profile 覆盖 `datasource.local.*` / `redis.local.*` 这几个值**（Spring 标准的 profile 属性覆盖机制，`application-{profile}.yml` 只需覆盖这几行，无需重复整份配置）。
 
 > 已删除的旧方案痕迹：`ServiceConfiguration` 不再有 `@Profile("local"/"!local")` 双 Bean；`VenusDataSourceBean` 全部引用已清除；`LocalStubConfig`（CacheProvider 动态代理占位）、`application-local.yml` 均已删除——现在只有一份 `application.yml`，本地和部署环境共用同一套装配逻辑。
+>
+> **合并内网时明确结论（无需再判断）**：内网走的是 Venus / 内网 Redis SDK，且这些配置类内网侧**已经现成实现**。
+> 合并方式是把本项目的**业务代码**（controller/service/entity/mapper/engine/scheduler 等）拷贝进内网工程，
+> **`ServiceConfiguration` / `RedisConfig` / 本地 `CacheProvider` 接口这三个本地专用配置类不带过去**，
+> 直接用内网已有的 Venus 数据源装配与 Redis SDK 装配即可，无需恢复本项目的 Profile 分流方案。
 
 **`-parameters` 双重防护**：除 `pom.xml` 的 `maven-compiler-plugin` 显式声明 `<parameters>true</parameters>` + `-parameters` 编译参数外，所有 `@RequestParam` 均额外显式写了参数名（如 `@RequestParam("id")`），双重防止内网编译未带该参数时的 `IllegalArgumentException: Name for argument ... not specified`。
 
@@ -528,7 +533,7 @@ warm:
     enabled: ${WARM_SCHEDULER_ENABLED:false}
 ```
 
-Redis / 数据源连接信息按 4.1.1 节配置在 `application.yml`（`datasource.local.*` / `redis.local.*`）；若合并后 modelgate 要恢复内网 Venus/Redis SDK，需还原 `ServiceConfiguration`/`RedisConfig` 为原 Profile 分流方案。
+本地 Redis / 数据源连接信息配置在 `application.yml`（`datasource.local.*` / `redis.local.*`，见 4.1.1）；**合并到 modelgate 时不带这部分配置**，直接使用 modelgate 内网侧已实现的 Venus 数据源与 Redis SDK 装配即可。
 
 ### 7.6 主类注解检查
 
@@ -547,9 +552,8 @@ public class ModelGateApplication { ... }
 - [ ] 检查 `llmw_model_endpoint` 是否需要补充 `http_method`、`request_headers` 字段
 
 **中间件**
-- [ ] 决定合并后是否恢复内网 Venus/Redis SDK（当前 llm-warmer 为简化版直连方案，见 4.1.1）
-- [ ] 若沿用直连方案：确认 `datasource.local.*` / `redis.local.*` 配置项已迁移到 modelgate 对应环境配置
-- [ ] 若恢复内网 SDK：还原 `com.pab.framework:redis` 依赖 + Venus 数据源 + Apollo 命名空间下发
+- [ ] 内网走 Venus / 内网 Redis SDK，两者内网侧已现成实现，**不带** `ServiceConfiguration` / `RedisConfig` /
+      本地 `CacheProvider` 接口这三个本地专用类过去，也不带 `datasource.local.*` / `redis.local.*` 配置
 
 **代码**
 - [ ] `SchedulerConfig` Bean 注册（`ThreadPoolTaskScheduler`）
@@ -601,17 +605,15 @@ public class ModelGateApplication { ... }
 
 已配置 `maxRequestsPerHost=512`，连接池 128 个连接。若单个模型端点 TPS 很高，可适当调大 `ConnectionPool` 第一个参数（最大空闲连接数）。
 
-### 8.5 CacheProvider 本地实现（已知风险，合并内网时必须处理）
+### 8.5 CacheProvider 本地实现（合并内网时不带走，内网已有现成实现）
 
-`src/main/java/com/pab/framework/redis/CacheProvider.java` 是**本地精简接口**（`com.pab.framework.redis` 包），仅声明本项目实际调用的 5 个方法：`get`/`setex`/`del`/`set`/`eval`。`RedisConfig` 内部类 `JedisCacheProvider` 是它的**真实可运行实现**（`JedisPool` 直连），不是占位桩——本地/测试环境会真正读写 Redis。
+`src/main/java/com/pab/framework/redis/CacheProvider.java` 是**本地精简接口**（`com.pab.framework.redis` 包），仅声明本项目实际调用的 5 个方法：`get`/`setex`/`del`/`set`/`eval`。`RedisConfig` 内部类 `JedisCacheProvider` 是它的**真实可运行实现**（`JedisPool` 直连），不是占位桩——本地/测试环境会真正读写 Redis。这两个类**纯为本地开发服务**，内网侧的 `com.pab.framework:redis` 真实 SDK 已经实现好完整的 `CacheProvider`（含上百个方法）与 Redis 集群连接管理，无需本项目重复实现或做兼容处理。
 
-**风险**：投产时内网 `com.pab.framework:redis` jar 会提供**同包同名**的完整 `CacheProvider` 接口（含上百个方法）与真实实现，二者并存会导致类冲突或方法集不匹配（`NoSuchMethodError`/`LinkageError`），且本地的 `JedisCacheProvider` 直连方式会绕开内网 Redis 集群 SDK 的连接管理、监控等能力。
-
-**合并内网时必须**：
-1. 删除 `src/main/java/com/pab/framework/redis/CacheProvider.java`（本地接口定义）；
-2. 删除 `RedisConfig.java`（本地 `JedisCacheProvider` 实现）；
-3. 改用内网 `com.pab.framework:redis` 真实依赖 + 其自动装配的 `CacheProvider` Bean；
-4. `pom.xml` 恢复 `framework-bom` 的 `dependencyManagement` 导入（当前已注释）。
+**合并内网时（拷贝业务代码进内网工程）**：
+1. 不拷贝 `src/main/java/com/pab/framework/redis/CacheProvider.java`（本地接口定义）；
+2. 不拷贝 `RedisConfig.java`（本地 `JedisCacheProvider` 实现）；
+3. 业务代码（`DynamicTaskScheduler`/`WarmExecutionEngine` 等）中对 `CacheProvider` 的注入直接对接内网已有的真实 Bean；
+4. `pom.xml` 相关内容不带走，内网工程走自己的 `framework-bom` 依赖管理。
 
 **pom 中仍保留的 `redis:local-stub` 依赖**：与上面的 `CacheProvider` 无关，是为满足 `TdsqlMybatisPlusConfig` 中 `MybatisSQLInterceptor`（`com.pab.middleware.venuscommon.filter`）等**其他内网类**的本地编译，详见 `local-stub/README.md`。
 
