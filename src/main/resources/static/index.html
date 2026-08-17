@@ -662,6 +662,7 @@ function navTo(page) {
   document.querySelector(`[data-page="${page}"]`).classList.add('active');
   document.getElementById(`page-${page}`).classList.add('active');
   document.getElementById('topbarTitle').textContent = PAGE_TITLES[page];
+  stopExecPolling();
   if (page === 'executions') loadExecutions();
 }
 
@@ -954,7 +955,44 @@ async function loadExecutions() {
   try {
     allExecutions = await api('GET', '/api/executions/list?' + qs) || [];
     renderExecutions(allExecutions); updateExecStats(allExecutions);
+    startExecPolling();
   } catch(e) { toast('加载失败: ' + e.message, 'error'); }
+}
+
+// 运行中任务的执行历史行，复用 live-stats 接口每 2s 轮询覆盖显示，任务结束后整表刷新拿落库终值
+let execPollTimer = null;
+function startExecPolling() {
+  stopExecPolling();
+  if ((allExecutions || []).some(e => e.status === 'RUNNING')) {
+    execPollTimer = setInterval(pollRunningExecutions, 2000);
+  }
+}
+function stopExecPolling() {
+  if (execPollTimer) { clearInterval(execPollTimer); execPollTimer = null; }
+}
+async function pollRunningExecutions() {
+  const running = (allExecutions || []).filter(e => e.status === 'RUNNING');
+  if (!running.length) { stopExecPolling(); return; }
+  let anyFinished = false;
+  await Promise.all(running.map(async e => {
+    try {
+      const d = await api('GET', `/api/tasks/live-stats?id=${e.taskId}`);
+      if (!d.running) { anyFinished = true; return; }
+      updateExecutionRow(e.id, d);
+    } catch (err) { /* 保留上次数据，等下一轮 */ }
+  }));
+  if (anyFinished) loadExecutions();
+}
+function updateExecutionRow(execId, d) {
+  const row = document.querySelector(`tr[data-exec-id="${execId}"]`);
+  if (!row) return;
+  const rate = d.totalRequests > 0 ? (d.successCount/d.totalRequests*100).toFixed(1)+'%' : '-';
+  row.querySelector('.cell-total').textContent = (d.totalRequests||0).toLocaleString();
+  row.querySelector('.cell-success').innerHTML = `${(d.successCount||0).toLocaleString()} <span style="color:#94a3b8;font-weight:400;font-size:12px">(${rate})</span>`;
+  const failCell = row.querySelector('.cell-fail');
+  failCell.textContent = (d.failCount||0).toLocaleString();
+  failCell.style.color = (d.failCount||0) > 0 ? '#ef4444' : '#94a3b8';
+  row.querySelector('.cell-tokens').textContent = fmt(d.totalTokens);
 }
 
 function updateExecStats(list) {
@@ -980,15 +1018,15 @@ function renderExecutions(list) {
   }[s] || `<span class="tag tag-gray">${s}</span>`);
   tbody.innerHTML = filtered.map(e => {
     const rate = e.totalRequests>0 ? (e.successCount/e.totalRequests*100).toFixed(1)+'%' : '-';
-    return `<tr>
+    return `<tr data-exec-id="${e.id}">
       <td><code>${e.id}</code></td>
       <td>${esc(e.taskName||e.taskId)}</td>
       <td style="white-space:nowrap;font-size:12px">${fmtTime(e.startTime)}</td>
       <td style="white-space:nowrap;font-size:12px">${fmtTime(e.endTime)}</td>
-      <td>${(e.totalRequests||0).toLocaleString()}</td>
-      <td style="color:#10b981;font-weight:600">${(e.successCount||0).toLocaleString()} <span style="color:#94a3b8;font-weight:400;font-size:12px">(${rate})</span></td>
-      <td style="color:${(e.failCount||0)>0?'#ef4444':'#94a3b8'}">${(e.failCount||0).toLocaleString()}</td>
-      <td style="font-weight:700;color:#6366f1">${fmt(e.totalTokens)}</td>
+      <td class="cell-total">${(e.totalRequests||0).toLocaleString()}</td>
+      <td class="cell-success" style="color:#10b981;font-weight:600">${(e.successCount||0).toLocaleString()} <span style="color:#94a3b8;font-weight:400;font-size:12px">(${rate})</span></td>
+      <td class="cell-fail" style="color:${(e.failCount||0)>0?'#ef4444':'#94a3b8'}">${(e.failCount||0).toLocaleString()}</td>
+      <td class="cell-tokens" style="font-weight:700;color:#6366f1">${fmt(e.totalTokens)}</td>
       <td>${stag(e.status)}</td>
     </tr>`;
   }).join('');
