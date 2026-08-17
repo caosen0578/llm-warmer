@@ -1,15 +1,16 @@
 package com.pab.ficc.ibp.modelgate.server.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.pab.ficc.cus.web.result.Result;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.TaskExecution;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTask;
+import com.pab.ficc.ibp.web.result.Result;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.TaskExecutionEntity;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.TaskExecutionVO;
 import com.pab.ficc.ibp.modelgate.server.mapper.TaskExecutionMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.WarmTaskMapper;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -19,7 +20,7 @@ import java.util.stream.Collectors;
 
 @Tag(name = "执行历史")
 @RestController
-@RequestMapping("/api/executions")
+@RequestMapping(UrlConstant.Execution.BASE)
 @RequiredArgsConstructor
 public class ExecutionController {
 
@@ -31,28 +32,28 @@ public class ExecutionController {
      * taskId 可选，不传则返回全局最近记录；limit 最大 500，防止大量数据打满内存。
      */
     @Operation(summary = "查询任务执行历史（按任务 ID 筛选）")
-    @GetMapping("/list")
-    public Result<List<TaskExecutionVO>> list(@RequestParam(required = false) Long taskId,
-                                              @RequestParam(defaultValue = "50") int limit) {
-        LambdaQueryWrapper<TaskExecution> wrapper = new LambdaQueryWrapper<TaskExecution>()
-                .orderByDesc(TaskExecution::getStartTime)
+    @GetMapping(UrlConstant.Execution.LIST)
+    public Result<List<TaskExecutionVO>> list(@RequestParam(name = "taskId", required = false) Long taskId,
+                                              @RequestParam(name = "limit", defaultValue = "50") int limit) {
+        LambdaQueryWrapper<TaskExecutionEntity> wrapper = new LambdaQueryWrapper<TaskExecutionEntity>()
+                .orderByDesc(TaskExecutionEntity::getStartTime)
                 .last("LIMIT " + Math.min(limit, 500));
         if (taskId != null) {
-            wrapper.eq(TaskExecution::getTaskId, taskId);
+            wrapper.eq(TaskExecutionEntity::getTaskId, taskId);
         }
-        List<TaskExecution> executions = executionMapper.selectList(wrapper);
+        List<TaskExecutionEntity> executions = executionMapper.selectList(wrapper);
         if (executions.isEmpty()) return Result.success(List.of());
 
         // 批量查询关联任务名称，避免 N+1
-        List<Long> taskIds = executions.stream().map(TaskExecution::getTaskId).distinct().collect(Collectors.toList());
-        Map<Long, WarmTask> taskMap = taskMapper.selectBatchIds(taskIds)
-                .stream().collect(Collectors.toMap(WarmTask::getId, Function.identity()));
+        List<Long> taskIds = executions.stream().map(TaskExecutionEntity::getTaskId).distinct().collect(Collectors.toList());
+        Map<Long, WarmTaskEntity> taskMap = taskMapper.selectBatchIds(taskIds)
+                .stream().collect(Collectors.toMap(WarmTaskEntity::getId, Function.identity()));
 
         List<TaskExecutionVO> vos = executions.stream().map(e -> {
             TaskExecutionVO vo = new TaskExecutionVO();
             vo.setId(e.getId());
             vo.setTaskId(e.getTaskId());
-            WarmTask task = taskMap.get(e.getTaskId());
+            WarmTaskEntity task = taskMap.get(e.getTaskId());
             vo.setTaskName(task != null ? task.getName() : null);
             vo.setStartTime(e.getStartTime());
             vo.setEndTime(e.getEndTime());

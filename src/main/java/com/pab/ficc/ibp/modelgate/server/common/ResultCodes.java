@@ -3,7 +3,7 @@ package com.pab.ficc.ibp.modelgate.server.common;
 /**
  * 业务返回码常量。
  *
- * <p>配合行内框架 {@code com.pab.ficc.cus.web.result.Result} 使用：
+ * <p>配合行内框架 {@code com.pab.ficc.ibp.web.result.Result} 使用：
  * resultCode 为 8 位字符串，{@code "00000000"} 表示成功（对应框架 BaseResultCode.BIZ_SUCCESS），
  * 其余为失败码。此处定义本应用自用的失败码；若行内有统一错误码目录（IResultCode 枚举），
  * 后续可替换为引用该目录。

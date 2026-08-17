@@ -1,0 +1,14 @@
+<!-- IDEA 共享运行配置（.run/ 目录随仓库分发，Community/Ultimate 通用的 Application 类型）。
+     数据源/Redis 已统一直连（不再按 Profile 分流），本地与部署环境共用 application.yml，
+     差异只在 datasource.local.* / redis.local.* 几个值。本地专用，内网环境请勿用此配置。 -->
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="LlmWarmer 本地" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="com.pab.ficc.ibp.modelgate.server.LlmWarmerApplication" />
+    <module name="llm-warmer" />
+    <option name="VM_PARAMETERS" value="-Dfile.encoding=UTF-8 -Dapp.id=llm-warmer" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

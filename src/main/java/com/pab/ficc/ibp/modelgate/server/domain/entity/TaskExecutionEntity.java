@@ -4,12 +4,14 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 import java.time.LocalDateTime;
 
 @Data
-@TableName("task_execution")
-public class TaskExecution {
+@EqualsAndHashCode(callSuper = true)
+@TableName("llmw_task_execution")
+public class TaskExecutionEntity extends BaseEntity {
 
     @TableId(type = IdType.AUTO)
     private Long id;
@@ -32,6 +34,4 @@ public class TaskExecution {
     private String status;
 
     private String errorMsg;
-
-    private LocalDateTime createdAt;
 }

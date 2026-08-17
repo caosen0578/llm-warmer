@@ -1,17 +1,17 @@
 package com.pab.ficc.ibp.modelgate.server.service;
 
-import com.pab.ficc.ibp.modelgate.server.domain.dto.CreateTaskRequest;
-import com.pab.ficc.ibp.modelgate.server.domain.dto.UpdateTaskRequest;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTask;
+import com.pab.ficc.ibp.modelgate.server.domain.bo.CreateTaskRequestBO;
+import com.pab.ficc.ibp.modelgate.server.domain.bo.UpdateTaskRequestBO;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.WarmTaskVO;
 
 import java.util.List;
 
 public interface WarmTaskService {
 
-    Long create(CreateTaskRequest req);
+    Long create(CreateTaskRequestBO req);
 
-    void update(UpdateTaskRequest req);
+    void update(UpdateTaskRequestBO req);
 
     void delete(Long id);
 
@@ -19,7 +19,7 @@ public interface WarmTaskService {
 
     List<WarmTaskVO> listAll();
 
-    List<WarmTask> listEnabledEntities();
+    List<WarmTaskEntity> listEnabledEntities();
 
     void updateStatus(Long id, String status);
 }

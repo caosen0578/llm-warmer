@@ -2,11 +2,11 @@ package com.pab.ficc.ibp.modelgate.server.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pab.ficc.cus.tool.exception.BizException;
+import com.pab.ficc.ibp.tool.exception.BizException;
 import com.pab.ficc.ibp.modelgate.server.common.ResultCodes;
-import com.pab.ficc.ibp.modelgate.server.domain.dto.CreateEndpointRequest;
-import com.pab.ficc.ibp.modelgate.server.domain.dto.UpdateEndpointRequest;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpoint;
+import com.pab.ficc.ibp.modelgate.server.domain.bo.CreateEndpointRequestBO;
+import com.pab.ficc.ibp.modelgate.server.domain.bo.UpdateEndpointRequestBO;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpointEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.EndpointVO;
 import com.pab.ficc.ibp.modelgate.server.mapper.ModelEndpointMapper;
 import com.pab.ficc.ibp.modelgate.server.service.ModelEndpointService;
@@ -25,8 +25,8 @@ public class ModelEndpointServiceImpl implements ModelEndpointService {
     private final ObjectMapper objectMapper;
 
     @Override
-    public Long create(CreateEndpointRequest req) {
-        ModelEndpoint endpoint = new ModelEndpoint();
+    public Long create(CreateEndpointRequestBO req) {
+        ModelEndpointEntity endpoint = new ModelEndpointEntity();
         endpoint.setName(req.getName());
         endpoint.setBaseUrl(req.getBaseUrl());
         endpoint.setModelName(req.getModelName());
@@ -35,15 +35,16 @@ public class ModelEndpointServiceImpl implements ModelEndpointService {
         endpoint.setHttpMethod(req.getHttpMethod() != null ? req.getHttpMethod().toUpperCase() : "POST");
         endpoint.setRequestHeaders(req.getRequestHeaders());
         endpoint.setEnabled(1);
-        endpoint.setCreatedAt(LocalDateTime.now());
-        endpoint.setUpdatedAt(LocalDateTime.now());
+        endpoint.setIsDel("0");
+        endpoint.setCreateTime(LocalDateTime.now());
+        endpoint.setUpdateTime(LocalDateTime.now());
         endpointMapper.insert(endpoint);
         return endpoint.getId();
     }
 
     @Override
-    public void update(UpdateEndpointRequest req) {
-        ModelEndpoint endpoint = requireEndpoint(req.getId());
+    public void update(UpdateEndpointRequestBO req) {
+        ModelEndpointEntity endpoint = requireEndpoint(req.getId());
         // 局部更新：只覆盖请求中非 null 的字段
         if (req.getName() != null)           endpoint.setName(req.getName());
         if (req.getBaseUrl() != null)        endpoint.setBaseUrl(req.getBaseUrl());
@@ -52,7 +53,7 @@ public class ModelEndpointServiceImpl implements ModelEndpointService {
         if (req.getHttpMethod() != null)     endpoint.setHttpMethod(req.getHttpMethod().toUpperCase());
         if (req.getRequestHeaders() != null) endpoint.setRequestHeaders(req.getRequestHeaders());
         if (req.getEnabled() != null)        endpoint.setEnabled(req.getEnabled());
-        endpoint.setUpdatedAt(LocalDateTime.now());
+        endpoint.setUpdateTime(LocalDateTime.now());
         endpointMapper.updateById(endpoint);
     }
 
@@ -75,13 +76,13 @@ public class ModelEndpointServiceImpl implements ModelEndpointService {
     }
 
     @Override
-    public ModelEndpoint getEntityById(Long id) {
+    public ModelEndpointEntity getEntityById(Long id) {
         return requireEndpoint(id);
     }
 
     /** 查询端点，不存在则抛 404 业务异常 */
-    private ModelEndpoint requireEndpoint(Long id) {
-        ModelEndpoint endpoint = endpointMapper.selectById(id);
+    private ModelEndpointEntity requireEndpoint(Long id) {
+        ModelEndpointEntity endpoint = endpointMapper.selectById(id);
         if (endpoint == null) throw new BizException(ResultCodes.NOT_FOUND, "模型端点不存在: " + id);
         return endpoint;
     }
@@ -91,7 +92,7 @@ public class ModelEndpointServiceImpl implements ModelEndpointService {
      * 注意：apiKey 不出现在 VO 中，避免通过列表/详情接口泄露密钥。
      * headerCount 返回头的数量（而非具体内容），供前端展示"N 个自定义头"。
      */
-    private EndpointVO toVO(ModelEndpoint e) {
+    private EndpointVO toVO(ModelEndpointEntity e) {
         EndpointVO vo = new EndpointVO();
         vo.setId(e.getId());
         vo.setName(e.getName());
@@ -100,8 +101,8 @@ public class ModelEndpointServiceImpl implements ModelEndpointService {
         vo.setHttpMethod(e.getHttpMethod() != null ? e.getHttpMethod() : "POST");
         vo.setHeaderCount(countHeaders(e.getRequestHeaders()));
         vo.setEnabled(e.getEnabled());
-        vo.setCreatedAt(e.getCreatedAt());
-        vo.setUpdatedAt(e.getUpdatedAt());
+        vo.setCreateTime(e.getCreateTime());
+        vo.setUpdateTime(e.getUpdateTime());
         return vo;
     }
 

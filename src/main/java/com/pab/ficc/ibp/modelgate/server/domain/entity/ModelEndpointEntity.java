@@ -4,12 +4,12 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
-
-import java.time.LocalDateTime;
+import lombok.EqualsAndHashCode;
 
 @Data
-@TableName("model_endpoint")
-public class ModelEndpoint {
+@EqualsAndHashCode(callSuper = true)
+@TableName("llmw_model_endpoint")
+public class ModelEndpointEntity extends BaseEntity {
 
     @TableId(type = IdType.AUTO)
     private Long id;
@@ -31,8 +31,4 @@ public class ModelEndpoint {
     private String requestHeaders;
 
     private Integer enabled;
-
-    private LocalDateTime createdAt;
-
-    private LocalDateTime updatedAt;
 }

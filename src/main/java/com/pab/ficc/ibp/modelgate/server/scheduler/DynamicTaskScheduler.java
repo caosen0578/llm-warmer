@@ -1,6 +1,6 @@
 package com.pab.ficc.ibp.modelgate.server.scheduler;
 
-import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTask;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
 import com.pab.ficc.ibp.modelgate.server.engine.WarmExecutionEngine;
 import com.pab.ficc.ibp.modelgate.server.service.WarmTaskService;
 import com.pab.framework.redis.CacheProvider;
@@ -103,7 +103,7 @@ public class DynamicTaskScheduler {
             return;
         }
         log.info("[Scheduler] node={} starting", NODE_ID);
-        List<WarmTask> enabledTasks = warmTaskService.listEnabledEntities();
+        List<WarmTaskEntity> enabledTasks = warmTaskService.listEnabledEntities();
         log.info("[Scheduler] loading {} enabled tasks", enabledTasks.size());
         enabledTasks.forEach(this::schedule);
     }
@@ -118,7 +118,7 @@ public class DynamicTaskScheduler {
      *
      * @param task 任务实体（需含有效的 cronExpr）
      */
-    public void schedule(WarmTask task) {
+    public void schedule(WarmTaskEntity task) {
         if (!schedulerEnabled) return;
         cancel(task.getId());   // 幂等：更新时先取消旧调度
         try {
@@ -164,7 +164,7 @@ public class DynamicTaskScheduler {
      * <p>SET NX EX = SET key value NX（不存在才设置）EX seconds（设置 TTL），原子操作，
      * 等价于 SETNX + EXPIRE 的线程安全版本。
      */
-    private void tryAcquireAndExecute(WarmTask task) {
+    private void tryAcquireAndExecute(WarmTaskEntity task) {
         String lockKey = LOCK_PREFIX + task.getId();
         long ttlSec = calcLockTtl(task);
 
@@ -191,7 +191,7 @@ public class DynamicTaskScheduler {
      *   <li>长期运行任务（-1 或 null）：86400s（24h），靠 stop/优雅停机主动释放</li>
      * </ul>
      */
-    private long calcLockTtl(WarmTask task) {
+    private long calcLockTtl(WarmTaskEntity task) {
         Integer dur = task.getDurationSeconds();
         if (dur == null || dur <= 0) return INDEFINITE_TTL_SEC;
         return dur + LOCK_BUFFER_SEC;

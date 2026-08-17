@@ -1,17 +1,17 @@
 package com.pab.ficc.ibp.modelgate.server.service;
 
-import com.pab.ficc.ibp.modelgate.server.domain.dto.CreateEndpointRequest;
-import com.pab.ficc.ibp.modelgate.server.domain.dto.UpdateEndpointRequest;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpoint;
+import com.pab.ficc.ibp.modelgate.server.domain.bo.CreateEndpointRequestBO;
+import com.pab.ficc.ibp.modelgate.server.domain.bo.UpdateEndpointRequestBO;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpointEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.EndpointVO;
 
 import java.util.List;
 
 public interface ModelEndpointService {
 
-    Long create(CreateEndpointRequest req);
+    Long create(CreateEndpointRequestBO req);
 
-    void update(UpdateEndpointRequest req);
+    void update(UpdateEndpointRequestBO req);
 
     void delete(Long id);
 
@@ -19,5 +19,5 @@ public interface ModelEndpointService {
 
     List<EndpointVO> listAll();
 
-    ModelEndpoint getEntityById(Long id);
+    ModelEndpointEntity getEntityById(Long id);
 }

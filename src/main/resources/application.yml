@@ -1,9 +1,9 @@
 # ============================================================
-# application.yml — 本地 fallback 默认值
-# 生产环境所有配置通过 Apollo 下发，此处仅作本地开发兜底
+# application.yml — llm-warmer 主配置
+# 多环境差异由 spring.profiles.active 切换对应 profile 文件覆盖
 # ============================================================
 server:
-  port: 8090
+  port: 18090
 
 spring:
   application:
@@ -28,10 +28,23 @@ spring:
     serialization:
       write-dates-as-timestamps: false
 
-
-# ===== 数据源（Venus/Druid，配置由 Apollo tdsql_datasource_config 命名空间下发）=====
+# ===== 数据源（标准 JDBC 直连）=====
+# 所有环境统一走 DriverManagerDataSource 直连，连接参数在此配置；
+# 多环境差异通过 profile 覆盖 datasource.local.* 即可。
 datasource:
-  namespace: tdsql_datasource_config
+  local:
+    url: jdbc:mysql://47.119.189.29:65522/cbdb?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: root
+    password: no1knowS
+
+# ===== Redis（jedis 直连）=====
+# 所有环境统一走 RedisConfig 的 jedis CacheProvider，差异只在下面三个值；
+# 多环境差异通过 profile 覆盖 redis.local.* 即可。
+redis:
+  local:
+    host: 127.0.0.1
+    port: 6379
+    password:
 
 # ===== MyBatis Plus =====
 mybatis-plus:

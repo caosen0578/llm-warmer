@@ -1,6 +1,6 @@
 -- llm-warmer 数据库初始化脚本
 
-CREATE TABLE IF NOT EXISTS model_endpoint (
+CREATE TABLE IF NOT EXISTS llmw_model_endpoint (
     id               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
     name             VARCHAR(100) NOT NULL COMMENT '端点显示名称',
     base_url         VARCHAR(1000) NOT NULL COMMENT '完整请求地址（由调用方填写，不自动拼接路径）',
@@ -9,13 +9,18 @@ CREATE TABLE IF NOT EXISTS model_endpoint (
     http_method      VARCHAR(10)  NOT NULL DEFAULT 'POST' COMMENT 'HTTP 方法：GET 或 POST',
     request_headers  TEXT                   COMMENT '自定义请求头，JSON 对象字符串',
     enabled          TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '0=禁用 1=启用',
-    created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    creater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
+    create_time      DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '修改人',
+    update_time      DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '修改时间',
+    is_del           VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '0' COMMENT '删除标志(1-已删除 0-未删除)',
+    creater_um       VARCHAR(100)          DEFAULT NULL COMMENT '创建人um',
+    updater_um       VARCHAR(100)          DEFAULT NULL COMMENT '更新人um',
     PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='模型端点配置';
 
 
-CREATE TABLE IF NOT EXISTS warm_task (
+CREATE TABLE IF NOT EXISTS llmw_warm_task (
     id               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
     name             VARCHAR(100) NOT NULL COMMENT '任务名称',
     endpoint_id      BIGINT       NOT NULL COMMENT '关联模型端点 ID',
@@ -26,14 +31,19 @@ CREATE TABLE IF NOT EXISTS warm_task (
     request_body     TEXT                  COMMENT '完整请求体 JSON 字符串',
     enabled          TINYINT(1)   NOT NULL DEFAULT 1   COMMENT '0=禁用 1=启用',
     status           VARCHAR(20)  NOT NULL DEFAULT 'IDLE' COMMENT 'IDLE/RUNNING/STOPPED',
-    created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    creater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
+    create_time      DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '修改人',
+    update_time      DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '修改时间',
+    is_del           VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '0' COMMENT '删除标志(1-已删除 0-未删除)',
+    creater_um       VARCHAR(100)          DEFAULT NULL COMMENT '创建人um',
+    updater_um       VARCHAR(100)          DEFAULT NULL COMMENT '更新人um',
     PRIMARY KEY (id),
     INDEX idx_endpoint (endpoint_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预热调度任务配置';
 
 
-CREATE TABLE IF NOT EXISTS task_execution (
+CREATE TABLE IF NOT EXISTS llmw_task_execution (
     id             BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
     task_id        BIGINT      NOT NULL COMMENT '关联任务 ID',
     start_time     DATETIME    NOT NULL COMMENT '执行开始时间',
@@ -44,7 +54,13 @@ CREATE TABLE IF NOT EXISTS task_execution (
     total_tokens   BIGINT      NOT NULL DEFAULT 0 COMMENT '累计 token 产出量',
     status         VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/STOPPED/FAILED',
     error_msg      VARCHAR(500)         COMMENT '异常信息',
-    created_at     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    creater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
+    create_time    DATETIME             DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '修改人',
+    update_time    DATETIME             DEFAULT CURRENT_TIMESTAMP COMMENT '修改时间',
+    is_del         VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '0' COMMENT '删除标志(1-已删除 0-未删除)',
+    creater_um     VARCHAR(100)         DEFAULT NULL COMMENT '创建人um',
+    updater_um     VARCHAR(100)         DEFAULT NULL COMMENT '更新人um',
     PRIMARY KEY (id),
     INDEX idx_task_id (task_id),
     INDEX idx_start_time (start_time)

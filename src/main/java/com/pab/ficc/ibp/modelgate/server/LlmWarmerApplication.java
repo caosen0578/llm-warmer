@@ -16,8 +16,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * <p>关键注解说明：
  * <ul>
  *   <li>{@code exclude DataSourceAutoConfiguration}：禁用 Spring Boot 自动数据源配置，
- *       改用内网 VenusDataSourceBean（通过 Apollo 下发连接参数）。</li>
- *   <li>{@code @EnableApolloConfig}：启用 Apollo 配置中心，application.yml 仅作本地兜底。</li>
+ *       改由 {@code ServiceConfiguration} 用 {@code DriverManagerDataSource} 直连，
+ *       连接参数读取 {@code application.yml} 的 {@code datasource.local.*}。</li>
+ *   <li>{@code @EnableApolloConfig}：启用 Apollo 配置中心，application.yml 中其余配置项可被 Apollo 覆盖。</li>
  *   <li>{@code @EnableScheduling}：启用 @Scheduled 注解，DynamicTaskScheduler 依赖此注解。</li>
  *   <li>{@code @EnableAsync}：启用异步执行（预留，当前未使用）。</li>
  * </ul>

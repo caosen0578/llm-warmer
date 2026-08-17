@@ -1,9 +1,9 @@
 package com.pab.ficc.ibp.modelgate.server.engine;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpoint;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.TaskExecution;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTask;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpointEntity;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.TaskExecutionEntity;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.LiveStatsVO;
 import com.pab.ficc.ibp.modelgate.server.mapper.ModelEndpointMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.TaskExecutionMapper;
@@ -13,7 +13,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-import javax.annotation.PreDestroy;
+import jakarta.annotation.PreDestroy;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -79,7 +79,7 @@ public class WarmExecutionEngine {
      * 手动触发入口（来自 HTTP 接口）。
      * 不经过分布式锁，直接在本节点运行，用于调试和临时触发。
      */
-    public void execute(WarmTask task) {
+    public void execute(WarmTaskEntity task) {
         execute(task, null, null);
     }
 
@@ -90,7 +90,7 @@ public class WarmExecutionEngine {
      * @param lockKey   Redis 分布式锁 key（如 warm:task:lock:1）
      * @param lockOwner 当前节点的 UUID，用于 Lua 原子释放
      */
-    public void execute(WarmTask task, String lockKey, String lockOwner) {
+    public void execute(WarmTaskEntity task, String lockKey, String lockOwner) {
         // 幂等检查：同一节点不重复运行同一任务
         if (runningMap.containsKey(task.getId())) {
             log.warn("[Engine] task={} already running on this node, skip", task.getId());
@@ -100,7 +100,7 @@ public class WarmExecutionEngine {
         }
 
         // 校验端点可用性（被禁用的端点不执行）
-        ModelEndpoint endpoint = endpointMapper.selectById(task.getEndpointId());
+        ModelEndpointEntity endpoint = endpointMapper.selectById(task.getEndpointId());
         if (endpoint == null || endpoint.getEnabled() != 1) {
             log.warn("[Engine] task={} endpoint={} unavailable, skip", task.getId(), task.getEndpointId());
             if (lockKey != null) releaseLock(lockKey, lockOwner);
@@ -108,7 +108,7 @@ public class WarmExecutionEngine {
         }
 
         // 写入执行历史记录，status=RUNNING
-        TaskExecution execution = buildExecution(task.getId());
+        TaskExecutionEntity execution = buildExecution(task.getId());
         executionMapper.insert(execution);
         warmTaskService.updateStatus(task.getId(), "RUNNING");
 
@@ -275,14 +275,14 @@ public class WarmExecutionEngine {
         }
 
         // 将最终统计写回 DB
-        executionMapper.update(null, new LambdaUpdateWrapper<TaskExecution>()
-                .eq(TaskExecution::getId, executionId)
-                .set(TaskExecution::getEndTime, LocalDateTime.now())
-                .set(TaskExecution::getTotalRequests, totalRequests.get())
-                .set(TaskExecution::getSuccessCount, successCount.get())
-                .set(TaskExecution::getFailCount, failCount.get())
-                .set(TaskExecution::getTotalTokens, totalTokens.get())
-                .set(TaskExecution::getStatus, finalStatus));
+        executionMapper.update(null, new LambdaUpdateWrapper<TaskExecutionEntity>()
+                .eq(TaskExecutionEntity::getId, executionId)
+                .set(TaskExecutionEntity::getEndTime, LocalDateTime.now())
+                .set(TaskExecutionEntity::getTotalRequests, totalRequests.get())
+                .set(TaskExecutionEntity::getSuccessCount, successCount.get())
+                .set(TaskExecutionEntity::getFailCount, failCount.get())
+                .set(TaskExecutionEntity::getTotalTokens, totalTokens.get())
+                .set(TaskExecutionEntity::getStatus, finalStatus));
 
         warmTaskService.updateStatus(taskId, "IDLE");
         log.info("[Engine] task={} finished status={} requests={} tokens={}",
@@ -323,8 +323,8 @@ public class WarmExecutionEngine {
     }
 
     /** 构建初始执行记录（status=RUNNING） */
-    private TaskExecution buildExecution(Long taskId) {
-        TaskExecution execution = new TaskExecution();
+    private TaskExecutionEntity buildExecution(Long taskId) {
+        TaskExecutionEntity execution = new TaskExecutionEntity();
         execution.setTaskId(taskId);
         execution.setStartTime(LocalDateTime.now());
         execution.setTotalRequests(0L);
@@ -332,7 +332,8 @@ public class WarmExecutionEngine {
         execution.setFailCount(0L);
         execution.setTotalTokens(0L);
         execution.setStatus("RUNNING");
-        execution.setCreatedAt(LocalDateTime.now());
+        execution.setIsDel("0");
+        execution.setCreateTime(LocalDateTime.now());
         return execution;
     }
 

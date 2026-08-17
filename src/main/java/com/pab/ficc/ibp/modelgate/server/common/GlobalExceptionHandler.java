@@ -1,7 +1,7 @@
 package com.pab.ficc.ibp.modelgate.server.common;
 
-import com.pab.ficc.cus.exception.BaseBizException;
-import com.pab.ficc.cus.web.result.Result;
+import com.pab.ficc.ibp.tool.exception.BaseBizException;
+import com.pab.ficc.ibp.web.result.Result;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;

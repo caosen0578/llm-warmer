@@ -15,7 +15,7 @@
 
 ## 二、功能模块
 
-### 2.1 模型端点管理（model_endpoint）
+### 2.1 模型端点管理（llmw_model_endpoint）
 
 | 字段 | 说明 |
 |---|---|
@@ -28,7 +28,7 @@
 
 > `api_key` 不通过 VO 返回给前端，避免敏感信息泄露。
 
-### 2.2 预热任务管理（warm_task）
+### 2.2 预热任务管理（llmw_warm_task）
 
 | 字段 | 说明 |
 |---|---|
@@ -49,7 +49,7 @@
 - 用户选择开始/结束时间，自动生成 `0 {mm} {HH} ? * MON-FRI` 格式
 - 跨天处理：`endTotal <= startTotal` 时 `durationSeconds += 1440 * 60`
 
-### 2.3 执行历史（task_execution）
+### 2.3 执行历史（llmw_task_execution）
 
 每次任务执行写入一条记录，字段：`total_requests`、`success_count`、`fail_count`、`total_tokens`、`status`（RUNNING / SUCCESS / STOPPED / FAILED）。
 
@@ -114,16 +114,39 @@
 
 ### 4.1 技术栈
 
+> 版本对齐内网 **framework-bom 2.0.0**（bom2.0.0-spring6），已升级到 Spring 6 / JDK 17。
+
 | 组件 | 版本 | 说明 |
 |---|---|---|
-| Spring Boot | 2.7.18 | 与 modelgate 保持一致 |
-| Java | 17 | |
-| MyBatis Plus | 3.5.9 | |
-| Apollo | 2.3.0 | 配置中心 |
-| OkHttp | 4.x（Boot 管理） | LLM HTTP 调用，连接池 128，maxRequestsPerHost 512 |
-| springdoc-openapi-ui | 1.7.0 | SpringDoc OpenAPI UI（OpenAPI 3 注解 `@Tag`/`@Operation`），访问 `/swagger-ui.html`，无需 `ant_path_matcher` |
-| com.pab.framework:redis | 内网统一版本 | 分布式调度锁，**禁止引入 spring-boot-starter-data-redis** |
-| 数据源 | VenusDataSourceBean | 内网 TDSQL，排除 HikariCP |
+| Spring Boot | 3.5.6 | 对应 Spring 6.2.11（framework-bom 2.0.0），服务端口 **18090** |
+| Spring | 6.2.11 | Boot 3.5.6 传递引入 |
+| Java | 17 | Boot 3 最低要求 |
+| MyBatis Plus | 3.5.9 | 使用 **`mybatis-plus-spring-boot3-starter`**（Boot 3 专用坐标） |
+| Apollo | 2.3.0 | 配置中心（2.x 支持 Boot 3 / jakarta），仅用于覆盖非连接类配置（如 `warm.scheduler.enabled`） |
+| jedis | 3.1.0 | **显式锁定**，直连 Redis（见 4.1.1），非集群 SDK |
+| OkHttp | 4.12.0（显式锁定） | LLM HTTP 调用，连接池 128，maxRequestsPerHost 512；Boot 3.4+ 不再托管此依赖 |
+| springdoc-openapi-starter-webmvc-ui | 2.8.9 | Boot 3 版 SpringDoc（1.x 仅支持 Boot 2）；注解不变 `@Tag`/`@Operation`，访问 `/swagger-ui.html` |
+| com.pab.ficc.ibp:ibp-domain/ibp-tool/ibp-mybatis/ibp-web | 1.0-SNAPSHOT | 内网行内基础组件（`Result`/`BizException`/`QueryInterceptor` 等），**替代了早期的 `com.pab.ficc.cus.*` 占位源码** |
+| 数据源 | 标准 JDBC 直连 | 见 4.1.1，**已不用 Venus** |
+
+> **命名空间迁移**：Boot 3 全面切换 `javax.*` → `jakarta.*`。本项目已迁移
+> `jakarta.validation.*`（@Valid/@NotNull/@NotBlank/@Min）、`jakarta.annotation.PreDestroy`；
+> `javax.sql.DataSource` 属 Java SE 标准库，**不迁移**，保持不变。
+
+### 4.1.1 数据源 / Redis：统一直连（重要架构决策，不再按 Profile 分流）
+
+**决策**：数据源与 Redis 均改为**全环境统一走标准直连**，不再依赖内网 Venus / Redis 集群 SDK，也不再用 Spring Profile 区分「本地」与「内网」两套装配。原因：简化部署，环境差异收敛为几个配置值，而非两套代码路径。
+
+| 项 | 实现 | 配置位置 |
+|---|---|---|
+| 数据源 | `ServiceConfiguration` 用 `DriverManagerDataSource` 直连（非连接池，每次取新连接） | `application.yml` 的 `datasource.local.url/username/password` |
+| Redis | `RedisConfig` 内部类 `JedisCacheProvider`，`JedisPool` 直连（maxTotal=16） | `application.yml` 的 `redis.local.host/port/password` |
+
+**多环境差异**：不再靠 `--spring.profiles.active=xxx` 切换整套 Bean 装配，而是让**部署环境的 profile 覆盖 `datasource.local.*` / `redis.local.*` 这几个值**（Spring 标准的 profile 属性覆盖机制，`application-{profile}.yml` 只需覆盖这几行，无需重复整份配置）。
+
+> 已删除的旧方案痕迹：`ServiceConfiguration` 不再有 `@Profile("local"/"!local")` 双 Bean；`VenusDataSourceBean` 全部引用已清除；`LocalStubConfig`（CacheProvider 动态代理占位）、`application-local.yml` 均已删除——现在只有一份 `application.yml`，本地和部署环境共用同一套装配逻辑。
+
+**`-parameters` 双重防护**：除 `pom.xml` 的 `maven-compiler-plugin` 显式声明 `<parameters>true</parameters>` + `-parameters` 编译参数外，所有 `@RequestParam` 均额外显式写了参数名（如 `@RequestParam("id")`），双重防止内网编译未带该参数时的 `IllegalArgumentException: Name for argument ... not specified`。
 
 ### 4.2 Controller 接口规范
 
@@ -138,7 +161,7 @@
 | 创建 | `POST /api/xxx/create` | `POST /api/xxx` |
 | 动作类 | `POST /api/xxx/trigger?id=1` | `POST /api/xxx/{id}/trigger` |
 
-Update 类 DTO 必须包含 `@NotNull private Long id` 字段。
+Update 类 BO（`domain/bo/`，前端传值给后端用 `*BO` 后缀）必须包含 `@NotNull private Long id` 字段。
 
 ### 4.3 日志规范
 
@@ -158,7 +181,7 @@ Update 类 DTO 必须包含 `@NotNull private Long id` 字段。
 
 ### 4.4 返回值规范
 
-统一使用行内框架 `com.pab.ficc.cus.web.result.Result<T>` 包装：
+统一使用行内框架 `com.pab.ficc.ibp.web.result.Result<T>` 包装：
 
 ```json
 {
@@ -283,19 +306,20 @@ warm:task:lock:{taskId}    分布式执行锁
                            Value = Pod 启动时生成的 UUID
 ```
 
-Redis 连接由 `com.pab.framework:redis` 框架管理，配置通过 Apollo 对应命名空间下发，**无需在 application.yml 中配置连接信息**。
+Redis 连接由 `RedisConfig`（`JedisPool` 直连）管理，配置在 `application.yml` 的 `redis.local.host/port/password`（见 4.1.1）。
 
 ---
 
 ## 六、数据库表结构
 
-> ⚠️ **投产须手动建表**：数据源使用内网 `VenusDataSourceBean`（非 Spring 托管）且已排除
-> `DataSourceAutoConfiguration`，因此 `src/main/resources/db/schema.sql` **不会自动执行**，
-> 仅作参考 DDL。上线前需在目标库手动创建 `model_endpoint`、`warm_task`、`task_execution` 三张表。
+> ⚠️ **投产须手动建表**：Spring Boot 默认只对内嵌数据库自动执行 `schema.sql`，MySQL 等外部库不会自动执行
+> （除非显式设置 `spring.sql.init.mode=always`，本项目未设置），因此 `src/main/resources/db/schema.sql`
+> **不会自动执行**，仅作参考 DDL。上线前需在目标库手动创建 `llmw_model_endpoint`、`llmw_warm_task`、`llmw_task_execution` 三张表。
+> **表名统一 `llmw_` 前缀**，便于与共享库其他业务区分。
 
 ```sql
 -- 模型端点
-CREATE TABLE IF NOT EXISTS model_endpoint (
+CREATE TABLE IF NOT EXISTS llmw_model_endpoint (
     id               BIGINT        NOT NULL AUTO_INCREMENT COMMENT '主键',
     name             VARCHAR(100)  NOT NULL COMMENT '端点显示名称',
     base_url         VARCHAR(1000) NOT NULL COMMENT '完整请求地址（不自动拼接路径）',
@@ -304,13 +328,19 @@ CREATE TABLE IF NOT EXISTS model_endpoint (
     http_method      VARCHAR(10)   NOT NULL DEFAULT 'POST' COMMENT 'GET 或 POST',
     request_headers  TEXT                   COMMENT '自定义请求头，JSON 对象字符串',
     enabled          TINYINT(1)    NOT NULL DEFAULT 1 COMMENT '0=禁用 1=启用',
-    created_at       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    -- 内部规范基础字段（见本节末尾 6.1，所有表统一附加）
+    creater          VARCHAR(50)   CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
+    create_time      DATETIME               DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updater          VARCHAR(50)   CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '修改人',
+    update_time      DATETIME               DEFAULT CURRENT_TIMESTAMP COMMENT '修改时间',
+    is_del           VARCHAR(50)   CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '0' COMMENT '删除标志(1-已删除 0-未删除)',
+    creater_um       VARCHAR(100)           DEFAULT NULL COMMENT '创建人um',
+    updater_um       VARCHAR(100)           DEFAULT NULL COMMENT '更新人um',
     PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 预热任务
-CREATE TABLE IF NOT EXISTS warm_task (
+CREATE TABLE IF NOT EXISTS llmw_warm_task (
     id               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
     name             VARCHAR(100) NOT NULL COMMENT '任务名称',
     endpoint_id      BIGINT       NOT NULL COMMENT '关联模型端点 ID',
@@ -321,14 +351,20 @@ CREATE TABLE IF NOT EXISTS warm_task (
     request_body     TEXT                  COMMENT '完整请求体 JSON',
     enabled          TINYINT(1)   NOT NULL DEFAULT 1   COMMENT '0=禁用 1=启用',
     status           VARCHAR(20)  NOT NULL DEFAULT 'IDLE' COMMENT 'IDLE/RUNNING/STOPPED',
-    created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    -- 内部规范基础字段（见本节末尾 6.1）
+    creater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
+    create_time      DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '修改人',
+    update_time      DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '修改时间',
+    is_del           VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '0' COMMENT '删除标志(1-已删除 0-未删除)',
+    creater_um       VARCHAR(100)          DEFAULT NULL COMMENT '创建人um',
+    updater_um       VARCHAR(100)          DEFAULT NULL COMMENT '更新人um',
     PRIMARY KEY (id),
     INDEX idx_endpoint (endpoint_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 执行历史
-CREATE TABLE IF NOT EXISTS task_execution (
+CREATE TABLE IF NOT EXISTS llmw_task_execution (
     id             BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
     task_id        BIGINT      NOT NULL COMMENT '关联任务 ID',
     start_time     DATETIME    NOT NULL COMMENT '执行开始时间',
@@ -339,12 +375,39 @@ CREATE TABLE IF NOT EXISTS task_execution (
     total_tokens   BIGINT      NOT NULL DEFAULT 0 COMMENT '累计 token 产出量',
     status         VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/STOPPED/FAILED',
     error_msg      VARCHAR(500)         COMMENT '异常信息',
-    created_at     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- 内部规范基础字段（见本节末尾 6.1）
+    creater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
+    create_time    DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '修改人',
+    update_time    DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '修改时间',
+    is_del         VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '0' COMMENT '删除标志(1-已删除 0-未删除)',
+    creater_um     VARCHAR(100)          DEFAULT NULL COMMENT '创建人um',
+    updater_um     VARCHAR(100)          DEFAULT NULL COMMENT '更新人um',
     PRIMARY KEY (id),
     INDEX idx_task_id (task_id),
     INDEX idx_start_time (start_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
+
+### 6.1 内部规范基础字段
+
+所有业务表统一附加以下 7 个内部规范字段，Java 侧由 `domain/entity/BaseEntity` 基类承载，三个实体均继承之：
+
+| 列 | Java 字段 | 说明 |
+|---|---|---|
+| `creater` | `creater` | 创建人 |
+| `create_time` | `createTime` | 创建时间（service 层 insert 时显式设置） |
+| `updater` | `updater` | 修改人 |
+| `update_time` | `updateTime` | 修改时间（DDL 无 ON UPDATE，**须 service 层 update 时显式设置**） |
+| `is_del` | `isDel` | 删除标志 0=未删除 1=已删除 |
+| `creater_um` | `createrUm` | 创建人 um 账号 |
+| `updater_um` | `updaterUm` | 更新人 um 账号 |
+
+**逻辑删除**：`isDel` 标注 MyBatis-Plus `@TableLogic(value="0", delval="1")`，`deleteById` 自动转为
+`UPDATE ... SET is_del='1'`，且所有查询自动追加 `WHERE is_del='0'`。任务/端点删除均为软删除。
+
+**审计人字段**：`creater`/`updater`/`*_um` 需由当前登录用户上下文填充。本服务暂无鉴权上下文，
+当前默认留空；合并到 modelgate 后建议统一通过 `MetaObjectHandler` 或拦截器自动注入。
 
 ---
 
@@ -360,9 +423,10 @@ com.pab.ficc.ibp.modelgate.server
 ├── service/             WarmTaskService, ModelEndpointService（接口）
 │   └── impl/            WarmTaskServiceImpl, ModelEndpointServiceImpl
 ├── domain/
-│   ├── entity/          WarmTask, TaskExecution, ModelEndpoint
-│   ├── dto/             CreateTaskRequest, UpdateTaskRequest, CreateEndpointRequest, UpdateEndpointRequest, TestRequestDTO
+│   ├── entity/          BaseEntity, WarmTaskEntity, TaskExecutionEntity, ModelEndpointEntity
+│   ├── bo/              CreateTaskRequestBO, UpdateTaskRequestBO, CreateEndpointRequestBO, UpdateEndpointRequestBO, TestRequestBO
 │   └── vo/              WarmTaskVO, TaskExecutionVO, EndpointVO, LiveStatsVO, TestResponseVO
+├── constant/           UrlConstant（所有接口路径常量）
 ├── mapper/              WarmTaskMapper, TaskExecutionMapper, ModelEndpointMapper
 ├── engine/              WarmExecutionEngine, LlmHttpClient, CallResult
 ├── scheduler/           DynamicTaskScheduler
@@ -370,7 +434,16 @@ com.pab.ficc.ibp.modelgate.server
 └── common/              ResultCodes, GlobalExceptionHandler（Result/BizException 用行内框架）
 ```
 
-### 7.2 ModelEndpoint 实体合并
+**命名规范**：domain 层各类按用途统一后缀，便于识别——
+实体 `*Entity`（继承 `BaseEntity`）、**前端传值给后端的入参用 `*BO`**（内网规范，置于 `domain/bo/`）、
+出参 `*VO`。
+
+**接口路径常量**：所有 Controller 的请求路径统一定义在 `constant/UrlConstant`（`public interface`，
+按模块分 `Task`/`Endpoint`/`Execution`/`Test` 嵌套接口），各 Controller 通过
+`@RequestMapping(UrlConstant.Xxx.BASE)`、`@PostMapping(UrlConstant.Xxx.CREATE)` 等引用，
+避免散落的魔法字符串，也便于统一录入 RBAC 权限表。
+
+### 7.2 ModelEndpointEntity 实体合并
 
 llm-warmer 的 `model_endpoint` 与 modelgate 的端点概念高度重合，合并时以 modelgate 的实体为基准：
 
@@ -435,8 +508,8 @@ public GroupedOpenApi warmerApiGroup() {
 
 > SpringDoc 无需 `Docket`、无需 `@EnableSwagger2`、无需 `ANT_PATH_MATCHER`，
 > 自动扫描 classpath 上的 `@Tag` / `@Operation` 注解生成文档。
-> SpringDoc 1.x 对应 Spring Boot 2.x；若合并后 modelgate 升级到 Boot 3.x，
-> 需同步升级到 `springdoc-openapi-starter-webmvc-ui` 2.x。
+> 本项目已用 `springdoc-openapi-starter-webmvc-ui` 2.8.9（Spring Boot 3 版）；
+> 合并目标 modelgate 需同为 Boot 3，使用同一 2.x 坐标。
 
 ### 7.5 application.yml 新增配置
 
@@ -455,7 +528,7 @@ warm:
     enabled: ${WARM_SCHEDULER_ENABLED:false}
 ```
 
-Redis 连接信息无需在此配置，由 `com.pab.framework:redis` 框架从 Apollo 读取。
+Redis / 数据源连接信息按 4.1.1 节配置在 `application.yml`（`datasource.local.*` / `redis.local.*`）；若合并后 modelgate 要恢复内网 Venus/Redis SDK，需还原 `ServiceConfiguration`/`RedisConfig` 为原 Profile 分流方案。
 
 ### 7.6 主类注解检查
 
@@ -470,12 +543,13 @@ public class ModelGateApplication { ... }
 ### 7.7 迁移检查清单
 
 **数据库**
-- [ ] 执行 `warm_task`、`task_execution` 表 DDL
-- [ ] 检查 `model_endpoint` 是否需要补充 `http_method`、`request_headers` 字段
+- [ ] 执行 `llmw_warm_task`、`llmw_task_execution` 表 DDL（统一 `llmw_` 前缀）
+- [ ] 检查 `llmw_model_endpoint` 是否需要补充 `http_method`、`request_headers` 字段
 
 **中间件**
-- [ ] 确认 `com.pab.framework:redis` 依赖已在 modelgate pom 中
-- [ ] Redis 连接配置已在 Apollo 对应命名空间下发
+- [ ] 决定合并后是否恢复内网 Venus/Redis SDK（当前 llm-warmer 为简化版直连方案，见 4.1.1）
+- [ ] 若沿用直连方案：确认 `datasource.local.*` / `redis.local.*` 配置项已迁移到 modelgate 对应环境配置
+- [ ] 若恢复内网 SDK：还原 `com.pab.framework:redis` 依赖 + Venus 数据源 + Apollo 命名空间下发
 
 **代码**
 - [ ] `SchedulerConfig` Bean 注册（`ThreadPoolTaskScheduler`）
@@ -489,9 +563,15 @@ public class ModelGateApplication { ... }
 - [ ] 确认跑批区与业务区共用同一个 Redis 集群（锁需要跨节点可见）
 
 **Swagger**
-- [ ] 确认 modelgate 已有 `springdoc-openapi-ui 1.7.0` 依赖（Boot 2.x）
+- [ ] 确认 modelgate 已有 `springdoc-openapi-starter-webmvc-ui 2.8.9` 依赖（Boot 3）
 - [ ] `application.yml` 添加 spring-cloud-gateway `autoconfigure.exclude`（见 4.5 节）
 - [ ] （可选）注册 `GroupedOpenApi` Bean 分组（见 7.4）
+
+**Spring 6 / JDK 17（framework-bom 2.0.0）**
+- [ ] 父 POM 与 modelgate 对齐（Boot 3.5.6，或内网 super-pom）
+- [ ] `javax.*` → `jakarta.*` 命名空间迁移（validation、annotation；`javax.sql` 除外）
+- [ ] MyBatis-Plus 改用 `mybatis-plus-spring-boot3-starter`
+- [ ] 显式锁定 `jedis 3.1.0`，覆盖 Boot 3.5.6 默认的 jedis 5.x
 
 ---
 
@@ -521,23 +601,25 @@ public class ModelGateApplication { ... }
 
 已配置 `maxRequestsPerHost=512`，连接池 128 个连接。若单个模型端点 TPS 很高，可适当调大 `ConnectionPool` 第一个参数（最大空闲连接数）。
 
-### 8.5 CacheProvider 本地桩类（已知风险，待清理）
+### 8.5 CacheProvider 本地实现（已知风险，合并内网时必须处理）
 
-`src/main/java/com/pab/framework/redis/CacheProvider.java` 是**本地编译用源码桩**（方法签名由 `CacheProvider.class` 反编译而来），用于在缺少内网 redis jar 的机器上本地编译。
+`src/main/java/com/pab/framework/redis/CacheProvider.java` 是**本地精简接口**（`com.pab.framework.redis` 包），仅声明本项目实际调用的 5 个方法：`get`/`setex`/`del`/`set`/`eval`。`RedisConfig` 内部类 `JedisCacheProvider` 是它的**真实可运行实现**（`JedisPool` 直连），不是占位桩——本地/测试环境会真正读写 Redis。
 
-**风险**：投产时内网 `com.pab.framework:redis` jar 提供**同包同名**的真接口与实现，二者并存时：
-- 编译产物 `target/classes` 中的桩类会覆盖 jar 中的真接口（classes 优先于 lib）；
-- jar 的实现/自动装配按真接口编译，运行时却链接到桩接口，若真接口存在桩里没有的方法将抛 `NoSuchMethodError` / `LinkageError`。
+**风险**：投产时内网 `com.pab.framework:redis` jar 会提供**同包同名**的完整 `CacheProvider` 接口（含上百个方法）与真实实现，二者并存会导致类冲突或方法集不匹配（`NoSuchMethodError`/`LinkageError`），且本地的 `JedisCacheProvider` 直连方式会绕开内网 Redis 集群 SDK 的连接管理、监控等能力。
 
-**当前状态**：经核对，本项目实际仅调用 `set(key, value, SetParams)`、`eval(script, keys, args)` 两个方法，桩与真 jar 此处签名一致，暂可运行。
+**合并内网时必须**：
+1. 删除 `src/main/java/com/pab/framework/redis/CacheProvider.java`（本地接口定义）；
+2. 删除 `RedisConfig.java`（本地 `JedisCacheProvider` 实现）；
+3. 改用内网 `com.pab.framework:redis` 真实依赖 + 其自动装配的 `CacheProvider` Bean；
+4. `pom.xml` 恢复 `framework-bom` 的 `dependencyManagement` 导入（当前已注释）。
 
-**建议**：后续合并到 modelgate 或条件允许时**删除此桩文件**，完全依赖内网真 jar；本项目所用的 `venus` / `cus` 等内网类均未造桩，本地编译本就依赖内网仓库，故此桩并非必需。
+**pom 中仍保留的 `redis:local-stub` 依赖**：与上面的 `CacheProvider` 无关，是为满足 `TdsqlMybatisPlusConfig` 中 `MybatisSQLInterceptor`（`com.pab.middleware.venuscommon.filter`）等**其他内网类**的本地编译，详见 `local-stub/README.md`。
 
 ---
 
 ## 九、前端 UI 规范
 
 - 风格：深靛蓝侧边栏（`#1e1b4b → #312e81`），主色 `#6366f1`，与 modelgate 一致
-- Mock 数据回退：服务不可达时自动加载模拟数据，顶部显示 MOCK 徽章，**写操作在 Mock 模式下弹提示不执行**
+- **直连后端**：页面初始化时 API Base 默认取 `location.origin`（同源），无模拟数据回退；服务不可达时顶部状态显示「未连接」并弹错误提示，列表置空
 - API tooltip：所有调用后端的按钮加 `data-api="METHOD /path"` 属性，hover 展示接口路径
 - 实时监控面板：1 秒轮询 `live-stats` 接口，任务停止后自动停止轮询，面板显示最近 50 条请求明细

@@ -1,11 +1,11 @@
-package com.pab.ficc.ibp.modelgate.server.domain.dto;
+package com.pab.ficc.ibp.modelgate.server.domain.bo;
 
 import lombok.Data;
 
-import javax.validation.constraints.NotNull;
+import jakarta.validation.constraints.NotNull;
 
 @Data
-public class UpdateTaskRequest {
+public class UpdateTaskRequestBO {
 
     @NotNull(message = "任务 ID 不能为空")
     private Long id;

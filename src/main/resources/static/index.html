@@ -24,8 +24,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Micr
 .sidebar-footer input{width:100%;padding:6px 10px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);border-radius:6px;color:#fff;font-size:12px;outline:none}
 .sidebar-footer input::placeholder{color:#6366f1}
 .sidebar-footer input:focus{border-color:#818cf8;background:rgba(255,255,255,.15)}
-.connect-btn{width:100%;margin-top:8px;padding:7px;background:#6366f1;border:none;border-radius:6px;color:#fff;font-size:12px;cursor:pointer;transition:background .2s}
-.connect-btn:hover{background:#4f46e5}
 .status-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px}
 .status-dot.on{background:#4ade80}.status-dot.off{background:#f87171}.status-dot.mock{background:#f59e0b}
 .status-text{font-size:11px;color:#94a3b8;margin-top:6px}
@@ -199,9 +197,6 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
     </div>
   </nav>
   <div class="sidebar-footer">
-    <div class="token-label">服务地址</div>
-    <input type="text" id="apiBaseInput" placeholder="http://localhost:8090" oninput="saveBase(this.value)"/>
-    <button class="connect-btn" onclick="loadAll()">连接 / 刷新</button>
     <div class="status-text">
       <span class="status-dot off" id="dotEl"></span>
       <span id="statusText">未连接</span>
@@ -214,7 +209,6 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
   <div class="topbar">
     <span class="topbar-title" id="topbarTitle">模型端点</span>
     <div class="topbar-right">
-      <span id="mockBadge"></span>
       <span id="syncTime"></span>
       <button class="btn btn-neutral btn-sm" onclick="loadAll()">↻ 刷新</button>
     </div>
@@ -242,7 +236,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
               </tr>
             </thead>
             <tbody id="endpointsTbody">
-              <tr class="empty-row"><td colspan="8">点击「连接 / 刷新」加载数据</td></tr>
+              <tr class="empty-row"><td colspan="8">暂无数据（点击右上角 ↻ 刷新）</td></tr>
             </tbody>
           </table>
         </div>
@@ -287,7 +281,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
               </tr>
             </thead>
             <tbody id="tasksTbody">
-              <tr class="empty-row"><td colspan="10">点击「连接 / 刷新」加载数据</td></tr>
+              <tr class="empty-row"><td colspan="10">暂无数据（点击右上角 ↻ 刷新）</td></tr>
             </tbody>
           </table>
         </div>
@@ -343,7 +337,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
               </tr>
             </thead>
             <tbody id="executionsTbody">
-              <tr class="empty-row"><td colspan="9">点击「连接 / 刷新」加载数据</td></tr>
+              <tr class="empty-row"><td colspan="9">暂无数据（点击右上角 ↻ 刷新）</td></tr>
             </tbody>
           </table>
         </div>
@@ -622,45 +616,21 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
 <div class="toast" id="toast"></div>
 
 <script>
-// ===== 模拟数据 =====
-const MOCK_ENDPOINTS = [
-  {id:1, name:'Qwen-72B 生产节点', baseUrl:'http://10.0.1.100:8080/v1/chat/completions', modelName:'qwen2.5-72b-instruct', httpMethod:'POST', headerCount:2, enabled:1, createdAt:'2026-05-20 10:00:00', updatedAt:'2026-05-27 14:30:00'},
-  {id:2, name:'DeepSeek-V3 主节点', baseUrl:'http://10.0.2.50:8080/v1/chat/completions', modelName:'deepseek-v3', httpMethod:'POST', headerCount:1, enabled:1, createdAt:'2026-05-21 09:00:00', updatedAt:'2026-05-25 16:00:00'},
-  {id:3, name:'Llama-3.1-70B 备节点', baseUrl:'http://10.0.3.20:9000/v1/chat/completions', modelName:'meta-llama-3.1-70b', httpMethod:'POST', headerCount:0, enabled:0, createdAt:'2026-05-22 11:00:00', updatedAt:'2026-05-22 11:00:00'},
-  {id:4, name:'业务健康探针（GET）', baseUrl:'http://10.0.1.100:8080/health', modelName:'—', httpMethod:'GET', headerCount:0, enabled:1, createdAt:'2026-05-23 08:00:00', updatedAt:'2026-05-23 08:00:00'},
-];
-
-const MOCK_TASKS = [
-  {id:1, name:'夜间 GPU 预热 - Qwen', endpointId:1, endpointName:'Qwen-72B 生产节点', cronExpr:'0 0 22 * * ?', tps:5, threadCount:5, durationSeconds:28800, requestBody:'{"model":"qwen2.5-72b-instruct","messages":[{"role":"user","content":"请写一篇关于人工智能在金融领域应用的深度分析报告，不少于5000字"}],"max_tokens":4096,"stream":false}', enabled:1, status:'RUNNING'},
-  {id:2, name:'凌晨深度预热 - DS', endpointId:2, endpointName:'DeepSeek-V3 主节点', cronExpr:'0 0 23 * * MON-FRI', tps:3, threadCount:3, durationSeconds:21600, requestBody:'{"model":"deepseek-v3","messages":[{"role":"user","content":"用Python实现一个完整的量化交易回测框架，包含数据获取、策略回测、风险评估和报告生成"}],"max_tokens":4096,"stream":false}', enabled:1, status:'IDLE'},
-  {id:3, name:'周末全天长期预热', endpointId:1, endpointName:'Qwen-72B 生产节点', cronExpr:'0 0 0 ? * SAT,SUN', tps:8, threadCount:8, durationSeconds:-1, requestBody:'{"model":"qwen2.5-72b-instruct","messages":[{"role":"user","content":"详细分析当前全球宏观经济形势，包括美联储货币政策、中国经济复苏、新兴市场风险等核心议题，给出专业投研观点"}],"max_tokens":4096,"stream":false}', enabled:1, status:'IDLE'},
-  {id:4, name:'测试任务（已禁用）', endpointId:3, endpointName:'Llama-3.1-70B 备节点', cronExpr:'0 0 3 * * ?', tps:1, threadCount:1, durationSeconds:3600, requestBody:'{"model":"meta-llama-3.1-70b","messages":[{"role":"user","content":"Hello, world!"}],"max_tokens":100}', enabled:0, status:'IDLE'},
-];
-
-const MOCK_EXECUTIONS = [
-  {id:1, taskId:1, taskName:'夜间 GPU 预热 - Qwen', startTime:'2026-05-28 22:00:01', endTime:null, totalRequests:63480, successCount:63201, failCount:279, totalTokens:258739608, status:'RUNNING'},
-  {id:2, taskId:2, taskName:'凌晨深度预热 - DS', startTime:'2026-05-28 23:00:00', endTime:'2026-05-29 05:00:04', totalRequests:64800, successCount:64531, failCount:269, totalTokens:264169600, status:'SUCCESS'},
-  {id:3, taskId:3, taskName:'周末全天长期预热', startTime:'2026-05-25 00:00:00', endTime:'2026-05-25 20:47:13', totalRequests:2073600, successCount:2060480, failCount:13120, totalTokens:4235703680, status:'STOPPED'},
-  {id:4, taskId:1, taskName:'夜间 GPU 预热 - Qwen', startTime:'2026-05-27 22:00:02', endTime:'2026-05-28 06:00:07', totalRequests:144000, successCount:143120, failCount:880, totalTokens:584985600, status:'SUCCESS'},
-  {id:5, taskId:2, taskName:'凌晨深度预热 - DS', startTime:'2026-05-27 23:00:01', endTime:'2026-05-28 05:00:05', totalRequests:64800, successCount:64100, failCount:700, totalTokens:261787200, status:'SUCCESS'},
-  {id:6, taskId:1, taskName:'夜间 GPU 预热 - Qwen', startTime:'2026-05-26 22:00:01', endTime:'2026-05-27 06:00:03', totalRequests:144000, successCount:142800, failCount:1200, totalTokens:583137600, status:'SUCCESS'},
-  {id:7, taskId:4, taskName:'测试任务（已禁用）', startTime:'2026-05-24 03:00:00', endTime:'2026-05-24 04:00:02', totalRequests:3600, successCount:3480, failCount:120, totalTokens:348000, status:'SUCCESS'},
-];
-
 // ===== 全局状态 =====
 let allEndpoints = [];
 let allTasks     = [];
 let allExecutions = [];
-let isMock = false;
 
 const PAGE_TITLES = {endpoints:'模型端点', tasks:'预热任务', executions:'执行历史'};
 
 // ===== 工具 =====
+// 部署文根：域名部署时后端统一挂在固定文根 /backend 下（如 https://host/backend/api/...）；
+// 本地 localhost/127.0.0.1 直连后端，无文根。只按域名判断，与页面所在子目录无关。
+var CONTEXT_ROOT = '/backend';
 function base() {
-  const v = document.getElementById('apiBaseInput').value.trim();
-  return v.endsWith('/') ? v.slice(0,-1) : v;
+  var h = location.hostname;
+  return (h === 'localhost' || h === '127.0.0.1') ? '' : CONTEXT_ROOT;
 }
-function saveBase(v) { localStorage.setItem('wm_base', v); }
 
 async function api(method, path, body) {
   const opts = {method, headers:{'Content-Type':'application/json'}};
@@ -680,12 +650,10 @@ function toast(msg, type='success') {
   setTimeout(() => el.style.display = 'none', 2800);
 }
 
-function setStatus(ok, mock) {
-  isMock = !!mock;
+function setStatus(ok) {
   const dot = document.getElementById('dotEl');
-  dot.className = `status-dot ${mock ? 'mock' : ok ? 'on' : 'off'}`;
-  document.getElementById('statusText').textContent = mock ? '模拟数据' : ok ? '已连接' : '未连接';
-  document.getElementById('mockBadge').innerHTML = mock ? '<span class="mock-badge">MOCK</span>' : '';
+  dot.className = `status-dot ${ok ? 'on' : 'off'}`;
+  document.getElementById('statusText').textContent = ok ? '已连接' : '未连接';
 }
 
 function navTo(page) {
@@ -725,26 +693,18 @@ async function loadAll() {
     renderTasks(allTasks);
     updateTaskStats(allTasks);
     populateTaskFilter(allTasks);
-    setStatus(true, false);
+    setStatus(true);
     document.getElementById('syncTime').textContent = '刷新于 ' + new Date().toLocaleTimeString();
   } catch(e) {
-    loadMockData();
+    allEndpoints = []; allTasks = [];
+    renderEndpoints(allEndpoints);
+    renderTasks(allTasks);
+    updateTaskStats(allTasks);
+    populateTaskFilter(allTasks);
+    setStatus(false);
+    document.getElementById('syncTime').textContent = '连接失败';
+    toast('无法连接服务：' + e.message, 'error');
   }
-}
-
-function loadMockData() {
-  allEndpoints  = MOCK_ENDPOINTS;
-  allTasks      = MOCK_TASKS;
-  allExecutions = MOCK_EXECUTIONS;
-  renderEndpoints(allEndpoints);
-  renderTasks(allTasks);
-  updateTaskStats(allTasks);
-  populateTaskFilter(allTasks);
-  updateExecStats(allExecutions);
-  renderExecutions(allExecutions);
-  setStatus(false, true);
-  document.getElementById('syncTime').textContent = '模拟数据预览';
-  toast('无法连接服务，已加载模拟数据', 'warn');
 }
 
 // ===== 端点 =====
@@ -809,7 +769,6 @@ async function saveEndpoint() {
     requestHeaders: headers || undefined,
   };
   if (!body.name || !body.baseUrl) { toast('请填写必填项','error'); return; }
-  if (isMock) { toast('模拟模式：操作不会持久化，请连接服务后操作', 'warn'); closeModal('endpointModal'); return; }
   try {
     if (id) { await api('POST', '/api/endpoints/update', {...body, id: +id}); toast('端点已更新'); }
     else { await api('POST', '/api/endpoints/create', body); toast('端点已创建'); }
@@ -818,7 +777,6 @@ async function saveEndpoint() {
 }
 
 async function toggleEndpoint(id, cur) {
-  if (isMock) { toast('模拟模式，请连接服务后操作','warn'); return; }
   try {
     await api('POST', '/api/endpoints/update', {id, enabled: cur===1?0:1});
     toast(cur===1?'已禁用':'已启用'); await loadAll();
@@ -828,7 +786,6 @@ async function toggleEndpoint(id, cur) {
 function delEndpoint(id, name) {
   document.getElementById('confirmMsg').textContent = `确定要删除端点「${name}」吗？`;
   document.getElementById('confirmOkBtn').onclick = async () => {
-    if (isMock) { toast('模拟模式，请连接服务后操作','warn'); closeModal('confirmModal'); return; }
     try { await api('POST', `/api/endpoints/delete?id=${id}`); closeModal('confirmModal'); toast('已删除'); await loadAll(); }
     catch(e) { toast(e.message,'error'); }
   };
@@ -961,7 +918,6 @@ async function saveTask() {
     requestBody: document.getElementById('tkRequestBody').value.trim(),
   };
   if (!body.name || !body.endpointId || !body.cronExpr || !body.requestBody) { toast('请填写必填项','error'); return; }
-  if (isMock) { toast('模拟模式：操作不会持久化，请连接服务后操作', 'warn'); closeModal('taskModal'); return; }
   try {
     if (id) { await api('POST', '/api/tasks/update', {...body, id: +id}); toast('任务已更新'); }
     else { await api('POST', '/api/tasks/create', body); toast('任务已创建'); }
@@ -970,13 +926,11 @@ async function saveTask() {
 }
 
 async function triggerTask(id) {
-  if (isMock) { toast('模拟模式，请连接服务后操作','warn'); return; }
   try { await api('POST', `/api/tasks/trigger?id=${id}`); toast('任务已触发'); await loadAll(); }
   catch(e) { toast(e.message,'error'); }
 }
 
 async function stopTask(id) {
-  if (isMock) { toast('模拟模式，请连接服务后操作','warn'); return; }
   try { await api('POST', `/api/tasks/stop?id=${id}`); toast('任务已停止'); await loadAll(); }
   catch(e) { toast(e.message,'error'); }
 }
@@ -984,7 +938,6 @@ async function stopTask(id) {
 function delTask(id, name) {
   document.getElementById('confirmMsg').textContent = `确定要删除任务「${name}」吗？运行中的任务无法删除。`;
   document.getElementById('confirmOkBtn').onclick = async () => {
-    if (isMock) { toast('模拟模式，请连接服务后操作','warn'); closeModal('confirmModal'); return; }
     try { await api('POST', `/api/tasks/delete?id=${id}`); closeModal('confirmModal'); toast('已删除'); await loadAll(); }
     catch(e) { toast(e.message,'error'); }
   };
@@ -993,7 +946,6 @@ function delTask(id, name) {
 
 // ===== 执行历史 =====
 async function loadExecutions() {
-  if (isMock) { renderExecutions(allExecutions); updateExecStats(allExecutions); return; }
   const taskId = document.getElementById('execFilterTask').value;
   const limit = document.getElementById('execLimit').value;
   const qs = new URLSearchParams();
@@ -1092,12 +1044,10 @@ function setDurMode(mode) {
 let liveTaskId = null;
 let liveTaskName = '';
 let liveTimer = null;
-let liveMockCounter = 0;
 
 function openLiveModal(taskId, taskName) {
   liveTaskId = taskId;
   liveTaskName = taskName;
-  liveMockCounter = 0;
   document.getElementById('liveModalTitle').textContent = '实时监控 — ' + taskName;
   document.getElementById('liveModal').style.display = 'flex';
   document.getElementById('liveLogBody').innerHTML =
@@ -1115,37 +1065,10 @@ function closeLiveModal() {
 
 async function refreshLiveStats() {
   if (!liveTaskId) return;
-  if (isMock) { renderLiveStats(buildMockLiveStats()); return; }
   try {
     const data = await api('GET', `/api/tasks/live-stats?id=${liveTaskId}`);
     renderLiveStats(data);
   } catch(e) { /* keep showing last data */ }
-}
-
-function buildMockLiveStats() {
-  liveMockCounter++;
-  const total = 63480 + liveMockCounter * 5;
-  const fail  = 279 + Math.floor(liveMockCounter * 0.02);
-  const success = total - fail;
-  const elapsed = 4 * 3600 * 1000 + liveMockCounter * 1000;
-  const calls = [];
-  const now = new Date();
-  for (let i = 0; i < Math.min(liveMockCounter, 50); i++) {
-    const t = new Date(now - i * 1000);
-    const hh = String(t.getHours()).padStart(2,'0');
-    const mm = String(t.getMinutes()).padStart(2,'0');
-    const ss = String(t.getSeconds()).padStart(2,'0');
-    const ok = Math.random() > 0.04;
-    calls.push({time:`${hh}:${mm}:${ss}`, success:ok,
-      latencyMs: ok ? 1600+Math.floor(Math.random()*800) : 0,
-      tokens: ok ? 900+Math.floor(Math.random()*300) : 0,
-      error: ok ? null : 'connect timed out'});
-  }
-  return {running:true, totalRequests:total, successCount:success, failCount:fail,
-    successRate: Math.round(success/total*1000)/10,
-    totalTokens: 258739608 + liveMockCounter * 4800,
-    elapsedMs: elapsed, currentTps: 4.8 + (Math.random()-0.5)*0.4,
-    recentCalls: calls};
 }
 
 function renderLiveStats(d) {
@@ -1189,14 +1112,6 @@ async function testRequest() {
   const btn = document.getElementById('testBtn');
   btn.disabled = true; btn.textContent = '⏳ 请求中...';
   document.getElementById('testResultPanel').style.display = 'none';
-  if (isMock) {
-    setTimeout(() => {
-      showTestResult({success:true, totalTokens:1024, latencyMs:2340,
-        responseBody:JSON.stringify({"id":"chatcmpl-mock","choices":[{"message":{"role":"assistant","content":"模拟响应内容"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":974,"total_tokens":1024}},null,2)});
-      btn.disabled=false; btn.textContent='🧪 测试请求';
-    }, 1500);
-    return;
-  }
   try {
     const result = await api('POST', '/api/test/request', {endpointId, requestBody});
     showTestResult(result);
@@ -1223,8 +1138,6 @@ function showTestResult(r) {
 
 // ===== Init =====
 (function init() {
-  const saved = localStorage.getItem('wm_base') || '';
-  document.getElementById('apiBaseInput').value = saved || location.origin;
   loadAll();
 })();
 </script>

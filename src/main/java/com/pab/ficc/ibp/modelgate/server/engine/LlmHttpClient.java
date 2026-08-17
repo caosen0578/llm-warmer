@@ -2,7 +2,7 @@ package com.pab.ficc.ibp.modelgate.server.engine;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpoint;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpointEntity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
@@ -46,7 +46,7 @@ public class LlmHttpClient {
      * @param requestBody POST 请求体（GET 时忽略）
      * @return 调用结果（成功含 token 数和响应体，失败含错误信息）
      */
-    public CallResult call(ModelEndpoint endpoint, String requestBody) {
+    public CallResult call(ModelEndpointEntity endpoint, String requestBody) {
         long start = System.currentTimeMillis();
         String method = endpoint.getHttpMethod() != null
                 ? endpoint.getHttpMethod().toUpperCase() : "POST";

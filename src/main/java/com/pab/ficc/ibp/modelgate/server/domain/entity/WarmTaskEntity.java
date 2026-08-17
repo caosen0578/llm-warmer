@@ -4,12 +4,12 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
-
-import java.time.LocalDateTime;
+import lombok.EqualsAndHashCode;
 
 @Data
-@TableName("warm_task")
-public class WarmTask {
+@EqualsAndHashCode(callSuper = true)
+@TableName("llmw_warm_task")
+public class WarmTaskEntity extends BaseEntity {
 
     @TableId(type = IdType.AUTO)
     private Long id;
@@ -41,8 +41,4 @@ public class WarmTask {
 
     /** IDLE / RUNNING / STOPPED */
     private String status;
-
-    private LocalDateTime createdAt;
-
-    private LocalDateTime updatedAt;
 }

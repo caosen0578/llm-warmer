@@ -1,12 +1,12 @@
-package com.pab.ficc.ibp.modelgate.server.domain.dto;
+package com.pab.ficc.ibp.modelgate.server.domain.bo;
 
 import lombok.Data;
 
-import javax.validation.constraints.NotBlank;
-import javax.validation.constraints.NotNull;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 
 @Data
-public class TestRequestDTO {
+public class TestRequestBO {
 
     @NotNull(message = "端点 ID 不能为空")
     private Long endpointId;

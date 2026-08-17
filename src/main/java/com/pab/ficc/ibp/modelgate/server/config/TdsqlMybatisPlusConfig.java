@@ -5,7 +5,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
-import com.pab.ficc.cus.mybatis.plugins.QueryInterceptor;
+import com.pab.ficc.ibp.mybatis.plugins.QueryInterceptor;
 import com.pab.middleware.venuscommon.filter.MybatisSQLInterceptor;
 import org.apache.ibatis.logging.nologging.NoLoggingImpl;
 import org.apache.ibatis.plugin.Interceptor;
@@ -18,10 +18,10 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import javax.sql.DataSource;
 
 /**
- * 内网 TDSQL + MyBatis Plus 配置。
+ * MyBatis Plus 配置。
  *
- * <p>使用内网 VenusDataSourceBean 替代 HikariCP，连接参数由 Apollo
- * {@code tdsql_datasource_config} 命名空间下发，本地 application.yml 无需配置。
+ * <p>使用 {@code ServiceConfiguration} 提供的 {@code tdsqlDataSource}
+ * （{@code DriverManagerDataSource} 直连），连接参数见 {@code application.yml} 的 {@code datasource.local.*}。
  *
  * <p>拦截器顺序（按 plugins 数组顺序执行）：
  * <ol>

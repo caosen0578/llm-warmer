@@ -1,11 +1,11 @@
-package com.pab.ficc.ibp.modelgate.server.domain.dto;
+package com.pab.ficc.ibp.modelgate.server.domain.bo;
 
 import lombok.Data;
 
-import javax.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotBlank;
 
 @Data
-public class CreateEndpointRequest {
+public class CreateEndpointRequestBO {
 
     @NotBlank(message = "端点名称不能为空")
     private String name;
