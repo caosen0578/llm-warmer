@@ -55,11 +55,18 @@ CREATE TABLE IF NOT EXISTS llmw_task_execution (
     total_tokens   BIGINT      NOT NULL DEFAULT 0 COMMENT '累计 token 产出量',
     status         VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/STOPPED/FAILED',
     error_msg      VARCHAR(500)         COMMENT '异常信息',
-    node_ip        VARCHAR(64)          COMMENT '实际执行本次任务的节点IP',
+    node_ip        VARCHAR(64)          COMMENT '实际执行本次任务的节点IP（仅展示用，不参与判活）',
     creater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
     create_time    DATETIME             DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '修改人',
-    update_time    DATETIME             DEFAULT CURRENT_TIMESTAMP COMMENT '修改时间',
+    -- ⚠️ 本表的 update_time 兼作【执行心跳】：正在跑的节点每 30s 刷新一次，超过 90s 未刷新即判定
+    -- 该执行的所属节点已失联，由 WarmExecutionEngine 收口为 FAILED。两条铁律，改动前务必看：
+    --   1) 该值必须由【应用】显式写入（LocalDateTime.now()），绝不能依赖下面的 DEFAULT——
+    --      DEFAULT 用的是数据库服务器时钟，而判活是拿它跟应用时钟比。实测本地 PDT 与云上 MySQL
+    --      差 7 小时，导致该值永远"超前于现在"，僵尸记录一条都收不掉（页面显示运行中、数据全 0）。
+    --   2) 【禁止】加 ON UPDATE CURRENT_TIMESTAMP，那会让每次 UPDATE 都用数据库时钟覆盖应用写入的
+    --      心跳值，等于把上面那个坑重新挖开。
+    update_time    DATETIME             DEFAULT CURRENT_TIMESTAMP COMMENT '修改时间；兼作执行心跳，由应用写入，勿加 ON UPDATE',
     is_del         VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '0' COMMENT '删除标志(1-已删除 0-未删除)',
     creater_um     VARCHAR(100)         DEFAULT NULL COMMENT '创建人um',
     updater_um     VARCHAR(100)         DEFAULT NULL COMMENT '更新人um',

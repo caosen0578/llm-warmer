@@ -24,6 +24,9 @@ public interface WarmTaskService {
 
     List<WarmTaskEntity> listEnabledEntities();
 
+    /** 按 status 查任务实体，供状态收敛使用（不限 enabled，禁用的任务也可能卡在 RUNNING） */
+    List<WarmTaskEntity> listByStatus(String status);
+
     void updateStatus(Long id, String status);
 
     WarmTaskEntity getEntityById(Long id);

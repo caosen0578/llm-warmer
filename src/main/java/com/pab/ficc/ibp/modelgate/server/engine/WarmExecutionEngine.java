@@ -14,6 +14,7 @@ import com.pab.ficc.ibp.modelgate.server.service.WarmTaskService;
 import com.pab.framework.redis.CacheProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PostConstruct;
@@ -56,6 +57,40 @@ public class WarmExecutionEngine {
 
     /** 内存中保留的最近调用明细条数，用于实时监控面板展示 */
     private static final int RECENT_CALL_LIMIT = 50;
+
+    /**
+     * 执行记录心跳间隔（秒）。运行中的节点每隔这么久把自己那几条 RUNNING 记录的
+     * {@code update_time} 刷新一次，作为"我还活着且还在跑这条执行"的证明。
+     */
+    private static final int EXECUTION_HEARTBEAT_SEC = 30;
+
+    /**
+     * 超过这么久没有心跳的 RUNNING 记录判定为孤儿（取心跳间隔的 3 倍，容忍 GC 停顿与库抖动）。
+     *
+     * <p><b>为什么不用 node_ip 判活</b>：早期实现靠"记录里的 node_ip 是否等于本机 IP / 是否还在
+     * 节点心跳列表里"来判定孤儿，在容器环境下有两个都踩过的坑——
+     * ① Pod 重建后 IP 会变，旧记录带的是老 IP，新进程按"自己的 IP"去匹配根本匹配不上，
+     *    这条记录就永远停在 RUNNING（本地换了个 WiFi 网段也会复现）；
+     * ② 反过来容器原地重启时 IP 又不变，旧记录看起来永远"存活"。
+     * 改用记录自身的心跳时间戳后，判活与 IP 无关，上面两种情况以及手动触发（不走 Redis 锁）、
+     * 业务区节点（不注册心跳）全部统一覆盖。{@code node_ip} 从此只用于展示。
+     */
+    private static final int EXECUTION_STALE_SEC = EXECUTION_HEARTBEAT_SEC * 3;
+
+    /**
+     * <b>时钟纪律（踩过的坑，改动前务必读）</b>：{@code update_time} 被当作心跳时间戳使用，
+     * 它必须<b>始终由应用显式写入</b>，绝不能落到 DDL 的 {@code DEFAULT CURRENT_TIMESTAMP} 上。
+     *
+     * <p>原因：DDL 默认值用的是<b>数据库服务器时钟</b>，而判活是拿它跟<b>应用时钟</b>
+     * （{@code LocalDateTime.now()}）比。两者不同机器、不同时区时会直接失效——实测本地开发机
+     * 在 PDT、云上 MySQL 差 7 小时，导致 {@code update_time} 看起来永远"超前于现在"，
+     * {@code update_time < now-90s} 恒为假，僵尸记录一条都收不掉。
+     *
+     * <p>因此判活用<b>区间</b>而不是单边比较：只有落在 {@code [now-90s, now+90s]} 内的心跳才算
+     * 有效。太旧说明节点死了；离谱地"超前"说明这个值根本不是本系统按应用时钟写的
+     * （历史脏数据或时钟异常），同样不能采信为"活着"。
+     */
+    private static final int HEARTBEAT_FUTURE_TOLERANCE_SEC = EXECUTION_STALE_SEC;
 
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
 
@@ -223,7 +258,19 @@ public class WarmExecutionEngine {
      */
     public void stop(Long taskId) {
         RunningExecution running = runningMap.get(taskId);
-        if (running == null) return;
+        if (running == null) {
+            // 本节点内存里没有它。可能是①跑在别的节点上（由那个节点的 stop 处理，这里不越权），
+            // 或②进程猝死留下的僵尸记录——后者必须能被"停止"按钮清掉，否则任务状态会一直卡在
+            // RUNNING、前端连「触发」按钮都不显示，等于这个任务被永久锁死。
+            int closed = reconcileOrphans(taskId);
+            if (closed > 0) {
+                log.warn("[Engine] task={} not running here; closed {} zombie execution record(s)", taskId, closed);
+            } else if (!hasLiveExecution(taskId)) {
+                // 没有任何存活执行，但任务状态可能还卡着，顺手复位
+                warmTaskService.updateStatus(taskId, "IDLE");
+            }
+            return;
+        }
         // 先标记停止，防止 rateScheduler 在 finishExecution 执行期间继续提交任务
         running.stopped().set(true);
         finishExecution(taskId, running.executionId(),
@@ -353,59 +400,137 @@ public class WarmExecutionEngine {
         }
     }
 
+    // =========================================================================
+    // 执行记录心跳与状态收敛
+    //
+    // 设计前提：真正知道"任务在不在跑"的只有各 JVM 内存里的 runningMap，进程一死就没了。
+    // 库里的 llmw_task_execution.status 和 llmw_warm_task.status 都只是它的投影，
+    // 必须有机制把投影拉回真相，否则就会出现"页面显示运行中、live-stats 却全 0"的僵尸态。
+    //
+    // 判活方式的演进（三次踩坑后的结论）：拿"节点身份"当判活信号在容器环境下根本不成立——
+    // Pod 重建后 IP 会变（旧记录带老 IP，新进程按自己的 IP 匹配不上）、原地重启 IP 又不变
+    // （旧记录看起来永远存活）、手动触发不走 Redis 锁（锁判活不可用）、业务区节点不注册心跳
+    // （存活列表里根本没有它）。每补一个特例就多一个漏洞。
+    //
+    // 现在改为【执行记录自证存活】：正在跑的节点每 EXECUTION_HEARTBEAT_SEC 秒刷新自己那几条
+    // RUNNING 记录的 update_time；超过 EXECUTION_STALE_SEC 没刷新的就是孤儿。这个判定与 IP、
+    // Redis 锁、节点注册表全部无关，因此上面四种情况以及 Redis 故障时的误杀风险一并消除。
+    // =========================================================================
+
     /**
-     * 启动自愈：JVM 非正常退出（kill -9、Pod 被驱逐、OOM）不会走 {@link #onShutdown()}，
-     * 会遗留 status=RUNNING 但没有任何内存态的孤儿执行记录，这些记录永远等不到 finishExecution，
-     * 前端 live-stats 也永远查不到数据（内存态已随进程消失），只能一直显示 0。
+     * 执行记录心跳：把本节点正在跑的执行记录的 {@code update_time} 刷新为当前时间。
      *
-     * <p>本方法只做"收尸"，不负责补跑；补跑由
-     * {@code DynamicTaskScheduler.recoverySweep()} 按 cron 窗口判断后接管。
+     * <p>故意<b>不</b>受 {@code warm.scheduler.enabled} 门控——它只证明"我还在跑"，
+     * 与要不要调度无关；业务区节点、本地开发环境同样需要，手动触发的任务也要靠它。
      */
-    @PostConstruct
-    public void reconcileOnStartup() {
-        // 本 JVM 刚启动，runningMap 必然是空的：任何"声称正跑在本机 IP 上"的 RUNNING 记录，
-        // 都只可能是上一个生命周期留下的。这一步不能靠心跳存活判断——K8s 里容器原地重启
-        // （crashloop、探针失败）Pod IP 是不变的，旧记录的 node_ip 恰好等于新进程的 selfIp，
-        // 看起来永远"存活"，光靠 reconcileOrphans 会漏掉。
-        // 只处理本机 IP 与历史无 IP 记录，绝不碰其他节点的，多副本下同样安全。
-        String selfIp = nodeRegistry.getSelfIp();
-        List<TaskExecutionEntity> stale = executionMapper.selectList(
-                new LambdaQueryWrapper<TaskExecutionEntity>()
+    @Scheduled(fixedRate = EXECUTION_HEARTBEAT_SEC * 1000L)
+    public void heartbeatRunningExecutions() {
+        if (runningMap.isEmpty()) return;
+        LocalDateTime now = LocalDateTime.now();
+        for (RunningExecution running : runningMap.values()) {
+            try {
+                executionMapper.update(null, new LambdaUpdateWrapper<TaskExecutionEntity>()
+                        .eq(TaskExecutionEntity::getId, running.executionId())
                         .eq(TaskExecutionEntity::getStatus, "RUNNING")
-                        .and(w -> w.eq(TaskExecutionEntity::getNodeIp, selfIp)
-                                   .or().isNull(TaskExecutionEntity::getNodeIp)));
-        int closed = closeAll(stale, "服务重启，执行被中断");
-        if (closed > 0) {
-            log.warn("[Engine] startup reconciled {} stale RUNNING execution(s) left on {} by the previous run",
-                    closed, selfIp);
+                        .set(TaskExecutionEntity::getUpdateTime, now));
+            } catch (Exception e) {
+                // 心跳失败不影响任务本身，还有两次重试机会（超时阈值 = 3 倍心跳间隔）
+                log.warn("[Engine] execution={} heartbeat failed: {}", running.executionId(), e.getMessage());
+            }
         }
     }
 
     /**
-     * 把"记录还是 RUNNING、但所在节点已不在存活列表里"的执行收口为 FAILED，并将对应任务状态复位为 IDLE。
+     * 状态收敛：把库里的僵尸状态拉回与内存一致。启动时立即执行一次，此后周期性兜底。
      *
-     * <p><b>存活判定是关键</b>：多副本部署时，滚动重启期间另一个 Pod 可能正合法地跑着这个任务，
-     * 不能一律当成孤儿（否则会把别人正在写的执行记录改坏）。因此只处理 {@code node_ip} 已从
-     * {@link NodeRegistry} 心跳列表消失（或压根没记 IP）的记录。
+     * <p>同样<b>不</b>受 {@code warm.scheduler.enabled} 门控：它只做数据收口、绝不启动任何任务，
+     * 在哪个节点上跑都是安全的。之前挂在 {@code recoverySweep} 里导致业务区与本地开发环境
+     * （两者 scheduler 都是关的）永远不会收口，僵尸记录能一直挂着。
+     */
+    @PostConstruct
+    @Scheduled(fixedRate = EXECUTION_HEARTBEAT_SEC * 1000L, initialDelay = EXECUTION_HEARTBEAT_SEC * 1000L)
+    public void reconcileState() {
+        try {
+            int closed = reconcileOrphans(null);
+            int reset = resetStaleTaskStatus();
+            if (closed > 0 || reset > 0) {
+                log.warn("[Engine] reconciled {} orphaned execution(s), reset {} stale task status", closed, reset);
+            }
+        } catch (Exception e) {
+            log.error("[Engine] state reconcile failed: {}", e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 把心跳已过期的 RUNNING 执行记录收口为 FAILED，并将对应任务状态复位为 IDLE。
+     *
+     * <p>多副本安全性：别的节点正在跑的记录心跳是新鲜的，天然不会落入筛选范围，
+     * 不需要（也不应该）再去看它的 IP 或节点存活列表。
      *
      * @param taskId 只处理该任务；传 {@code null} 表示全表扫描
      * @return 实际收口的执行记录条数
      */
     public int reconcileOrphans(Long taskId) {
         LambdaQueryWrapper<TaskExecutionEntity> wrapper = new LambdaQueryWrapper<TaskExecutionEntity>()
-                .eq(TaskExecutionEntity::getStatus, "RUNNING");
+                .eq(TaskExecutionEntity::getStatus, "RUNNING")
+                // 心跳不在有效区间内即视为孤儿：为空（机制上线前的历史记录）、太旧（节点已死）、
+                // 或离谱地超前（不是按应用时钟写的脏数据，不能采信）
+                .and(w -> w.isNull(TaskExecutionEntity::getUpdateTime)
+                           .or().lt(TaskExecutionEntity::getUpdateTime, heartbeatFloor())
+                           .or().gt(TaskExecutionEntity::getUpdateTime, heartbeatCeiling()));
         if (taskId != null) wrapper.eq(TaskExecutionEntity::getTaskId, taskId);
-        List<TaskExecutionEntity> running = executionMapper.selectList(wrapper);
-        if (running.isEmpty()) return 0;
 
-        Collection<String> alive = nodeRegistry.aliveNodes();
-        List<TaskExecutionEntity> orphans = running.stream()
-                // 本节点内存里还有上下文 → 就是本节点正在跑的，跳过
+        List<TaskExecutionEntity> candidates = executionMapper.selectList(wrapper);
+        if (candidates.isEmpty()) return 0;
+
+        List<TaskExecutionEntity> orphans = candidates.stream()
+                // 本节点内存里还有上下文 → 是本节点正在跑的，心跳可能只是刚好卡在阈值边缘
                 .filter(e -> !runningMap.containsKey(e.getTaskId()))
-                // 记录所属节点仍在心跳 → 别的 Pod 正在跑，不能碰
-                .filter(e -> e.getNodeIp() == null || !alive.contains(e.getNodeIp()))
                 .collect(Collectors.toList());
         return closeAll(orphans, "节点失联或服务重启，执行被中断");
+    }
+
+    /** 心跳有效区间下界：早于它说明节点已失联 */
+    private static LocalDateTime heartbeatFloor() {
+        return LocalDateTime.now().minusSeconds(EXECUTION_STALE_SEC);
+    }
+
+    /** 心跳有效区间上界：晚于它说明这个值不是按应用时钟写的（见 {@link #HEARTBEAT_FUTURE_TOLERANCE_SEC}） */
+    private static LocalDateTime heartbeatCeiling() {
+        return LocalDateTime.now().plusSeconds(HEARTBEAT_FUTURE_TOLERANCE_SEC);
+    }
+
+    /**
+     * 复位"任务表说自己 RUNNING、但已经没有任何存活执行记录"的僵尸状态。
+     *
+     * <p>{@code llmw_warm_task.status} 是执行状态的冗余投影，除了随执行开始/结束更新外，
+     * 还可能因为进程猝死停在 RUNNING。它一旦卡住，前端会一直显示"运行中"、隐藏「触发」按钮，
+     * 任务再也没法手动拉起。这里做最终兜底。
+     *
+     * @return 被复位的任务数
+     */
+    private int resetStaleTaskStatus() {
+        List<WarmTaskEntity> claimingRunning = warmTaskService.listByStatus("RUNNING");
+        if (claimingRunning.isEmpty()) return 0;
+
+        int reset = 0;
+        for (WarmTaskEntity task : claimingRunning) {
+            if (runningMap.containsKey(task.getId())) continue;          // 本节点确实在跑
+            if (hasLiveExecution(task.getId())) continue;                // 别的节点在跑
+            warmTaskService.updateStatus(task.getId(), "IDLE");
+            log.warn("[Engine] task={}[{}] status stuck at RUNNING with no live execution, reset to IDLE",
+                    task.getId(), task.getName());
+            reset++;
+        }
+        return reset;
+    }
+
+    /** 是否存在心跳仍在有效区间内的 RUNNING 执行记录（即确有某个节点在跑，不限于本节点） */
+    private boolean hasLiveExecution(Long taskId) {
+        return executionMapper.selectCount(new LambdaQueryWrapper<TaskExecutionEntity>()
+                .eq(TaskExecutionEntity::getTaskId, taskId)
+                .eq(TaskExecutionEntity::getStatus, "RUNNING")
+                .between(TaskExecutionEntity::getUpdateTime, heartbeatFloor(), heartbeatCeiling())) > 0;
     }
 
     /** 把这些执行记录收口为 FAILED 并把对应任务复位为 IDLE，返回实际写成功的条数 */
@@ -427,15 +552,12 @@ public class WarmExecutionEngine {
         return closed;
     }
 
-    /** 该任务是否正在某个「存活」节点上执行（跨节点视角，与 {@link #isRunning} 的本节点视角不同） */
+    /**
+     * 该任务是否正在某个节点上执行（跨节点视角，与 {@link #isRunning} 的本节点视角不同）。
+     * 判据同样是执行记录的心跳新鲜度，与节点 IP 无关。
+     */
     public boolean isRunningOnAliveNode(Long taskId) {
-        if (runningMap.containsKey(taskId)) return true;
-        Collection<String> alive = nodeRegistry.aliveNodes();
-        return executionMapper.selectList(new LambdaQueryWrapper<TaskExecutionEntity>()
-                        .eq(TaskExecutionEntity::getStatus, "RUNNING")
-                        .eq(TaskExecutionEntity::getTaskId, taskId))
-                .stream()
-                .anyMatch(e -> e.getNodeIp() != null && alive.contains(e.getNodeIp()));
+        return runningMap.containsKey(taskId) || hasLiveExecution(taskId);
     }
 
     /**
@@ -453,9 +575,13 @@ public class WarmExecutionEngine {
 
     /** 构建初始执行记录（status=RUNNING） */
     private TaskExecutionEntity buildExecution(Long taskId) {
+        LocalDateTime now = LocalDateTime.now();
         TaskExecutionEntity execution = new TaskExecutionEntity();
         execution.setTaskId(taskId);
-        execution.setStartTime(LocalDateTime.now());
+        execution.setStartTime(now);
+        // 必须显式写：update_time 是心跳时间戳，不能落到 DDL 的 DEFAULT CURRENT_TIMESTAMP
+        // （那是数据库时钟，与判活用的应用时钟可能差好几个时区）。见 HEARTBEAT_FUTURE_TOLERANCE_SEC
+        execution.setUpdateTime(now);
         execution.setTotalRequests(0L);
         execution.setSuccessCount(0L);
         execution.setFailCount(0L);

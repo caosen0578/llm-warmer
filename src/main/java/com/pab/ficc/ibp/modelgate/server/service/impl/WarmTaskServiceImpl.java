@@ -134,6 +134,12 @@ public class WarmTaskServiceImpl implements WarmTaskService {
     }
 
     @Override
+    public List<WarmTaskEntity> listByStatus(String status) {
+        return taskMapper.selectList(
+                new LambdaQueryWrapper<WarmTaskEntity>().eq(WarmTaskEntity::getStatus, status));
+    }
+
+    @Override
     public void updateStatus(Long id, String status) {
         // 仅更新状态字段，使用条件更新避免影响其他字段
         taskMapper.update(null,

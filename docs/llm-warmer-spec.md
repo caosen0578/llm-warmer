@@ -683,16 +683,61 @@ public class ModelGateApplication { ... }
 | 人工点停止 | `STOPPED` | 本窗口内**不**补跑（尊重人工干预） |
 | 异常退出（`kill -9`、OOM、Pod 驱逐） | `FAILED`，`error_msg='服务重启，执行被中断'` | **会**在窗口内补跑，剩余时间 |
 
-孤儿记录的清理分两处，缺一不可：
+### 8.1.1 状态收敛：执行记录自证存活（踩了三次坑后的最终方案）
 
-- `WarmExecutionEngine.reconcileOnStartup()`（`@PostConstruct`）：只收口 `node_ip` **等于本机 IP**
-  或为空的 `RUNNING` 记录。**不能用心跳存活判断**——K8s 里容器原地重启（crashloop、探针失败）
-  **Pod IP 是不变的**，旧记录的 `node_ip` 恰好等于新进程的 `selfIp`，看起来永远"存活"，只靠存活
-  判断会永远漏掉它。而本 JVM 刚启动、`runningMap` 必为空，任何声称跑在本机 IP 上的记录都只可能是
-  上一个生命周期的遗留，可以放心收口；只碰本机 IP，多副本下同样安全。
-- `WarmExecutionEngine.reconcileOrphans(taskId)`（恢复扫描每轮调用）：收口 `node_ip` 已从
-  `NodeRegistry` 心跳列表消失的记录，即**其他** Pod 死掉留下的。此处**必须**做存活判断，
-  否则滚动重启期间会把另一个 Pod 正在写的执行记录改坏。
+**问题的本质**：真正知道"任务在不在跑"的只有各 JVM 内存里的 `runningMap`，进程一死就没了。
+库里的 `llmw_task_execution.status` 与 `llmw_warm_task.status` 都只是它的投影，必须有机制把投影
+拉回真相，否则就是"页面显示运行中、`live-stats` 却全 0"的僵尸态。
+
+**曾经错误的做法：拿「节点身份」当判活信号。** 同一类 bug 因此复发了三次，每次打的补丁又引入
+下一个漏洞：
+
+| 判活方式 | 被什么场景打破 |
+|---|---|
+| 启动时关掉所有 `RUNNING` | 多副本下会把别的 Pod 正在跑的记录改坏 |
+| `node_ip` 是否还在心跳列表里 | 容器**原地重启** Pod IP 不变，旧记录看起来永远"存活" |
+| `node_ip` 是否等于本机 IP | Pod 重建后 **IP 会变**，旧记录带老 IP，新进程匹配不上 |
+
+还有三个这套思路根本覆盖不到的场景：手动触发不走 Redis 锁（锁判活不可用）、业务区节点不注册
+心跳（存活列表里没有它）、Redis 故障时存活列表降级成"只有我"（会误杀其他节点正在写的记录）。
+
+**最终方案：判活与节点身份彻底解耦，由执行记录自己证明存活。**
+
+- 正在跑的节点每 30s 把自己那几条 `RUNNING` 记录的 `update_time` 刷新一次（`heartbeatRunningExecutions`）；
+- 心跳不在 `[now-90s, now+90s]` 区间内的 `RUNNING` 记录即判定为孤儿，收口为 `FAILED`；
+- `node_ip` 从此**只用于展示**，不参与任何判定。
+
+多副本天然安全：别的节点正在跑的记录心跳是新鲜的，不会落入筛选范围，无需再看 IP 或存活列表。
+
+**两个收敛动作都不受 `warm.scheduler.enabled` 门控**（`@PostConstruct` + `@Scheduled` 每 30s）：
+它们只做数据收口、绝不启动任何任务，在哪个节点跑都安全。之前挂在 `recoverySweep` 里，导致业务区
+与本地开发环境（两者 scheduler 都是关的）**永远不会收口**，僵尸记录能一直挂着——这也是漏洞之一。
+
+1. `reconcileOrphans(taskId)`：收口心跳过期的执行记录；
+2. `resetStaleTaskStatus()`：复位"任务表说自己 `RUNNING`、但已无任何存活执行记录"的僵尸状态
+   （它一旦卡住，前端会一直显示"运行中"并隐藏「触发」按钮，任务被永久锁死）。
+
+`stop()` 在本节点内存里找不到该任务时，也会走一遍收口，保证「停止」按钮能清掉僵尸记录。
+
+### 8.1.2 ⚠️ 时钟纪律（这是上面那个 bug 的最深一层根因）
+
+**协调用的时间戳必须由应用显式写入，绝不能依赖数据库的 `DEFAULT CURRENT_TIMESTAMP`。**
+
+心跳存在 `llmw_task_execution.update_time`。该列 DDL 上有 `DEFAULT CURRENT_TIMESTAMP`，
+若应用不显式写，值就来自**数据库服务器时钟**，而判活是拿它跟**应用时钟**（`LocalDateTime.now()`）比。
+实测本地开发机在 PDT、云上 MySQL 相差 **7 小时**，导致 `update_time` 永远"超前于现在"，
+`update_time < now-90s` 恒为假，僵尸记录一条都收不掉。
+
+因此：
+
+- `buildExecution()` 插入时**显式** `setUpdateTime(now)`，不留给 DEFAULT；
+- 判活用**区间**而非单边比较——太旧说明节点死了，离谱地"超前"说明该值根本不是按应用时钟写的
+  （历史脏数据或时钟异常），同样不能采信为"活着"。这一条顺带让存量脏数据也能被正确收口；
+- schema.sql 里该列**禁止**加 `ON UPDATE CURRENT_TIMESTAMP`，那会让每次 UPDATE 都用数据库时钟
+  覆盖应用写入的心跳值，等于把坑重新挖开。
+
+反过来，`start_time` / `end_time` 必须继续用**应用时钟**：恢复补跑要拿它们跟 cron 窗口
+（在 JVM 里算出来的）比较，换成数据库时钟同样会因时区不一致而失效。
 
 ### 8.2 长期任务的 Redis 锁
 
