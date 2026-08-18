@@ -20,6 +20,10 @@ public class WarmTaskVO {
     private String requestBody;
     private Integer enabled;
     private String status;
+    /** 粘性绑定的节点 IP，null 表示待分配 */
+    private String assignedNode;
+    /** 当前正在执行本任务的节点 IP（取自进行中的执行记录），未运行时为 null */
+    private String currentNodeIp;
 
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime createTime;

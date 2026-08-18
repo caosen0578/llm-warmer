@@ -34,4 +34,7 @@ public class TaskExecutionEntity extends BaseEntity {
     private String status;
 
     private String errorMsg;
+
+    /** 实际执行本次任务的节点 IP */
+    private String nodeIp;
 }

@@ -24,8 +24,11 @@ public interface UrlConstant {
         String LIST       = "/list";
         String TRIGGER    = "/trigger";
         String STOP       = "/stop";
-        String RUNNING    = "/running";
-        String LIVE_STATS = "/live-stats";
+        String RUNNING         = "/running";
+        String LIVE_STATS      = "/live-stats";
+        String RESET_NODE      = "/reset-node";
+        String RESET_ALL_NODES = "/reset-all-nodes";
+        String CRON_PREVIEW    = "/cron-preview";
     }
 
     /** 模型端点管理 /api/endpoints */

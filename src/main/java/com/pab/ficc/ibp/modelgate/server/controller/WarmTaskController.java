@@ -16,9 +16,13 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import com.pab.ficc.ibp.modelgate.server.constant.UrlConstant;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.web.bind.annotation.*;
 
 import jakarta.validation.Valid;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 
 @Tag(name = "预热任务管理")
@@ -26,6 +30,8 @@ import java.util.List;
 @RequestMapping(UrlConstant.Task.BASE)
 @RequiredArgsConstructor
 public class WarmTaskController {
+
+    private static final DateTimeFormatter CRON_PREVIEW_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final WarmTaskService taskService;
     private final WarmTaskMapper taskMapper;
@@ -111,5 +117,55 @@ public class WarmTaskController {
     @GetMapping(UrlConstant.Task.LIVE_STATS)
     public Result<LiveStatsVO> liveStats(@RequestParam(name = "id") Long id) {
         return Result.success(executionEngine.getLiveStats(id));
+    }
+
+    /**
+     * 手动重置任务的节点绑定。仅清空 assigned_node，不影响当前正在运行的执行；
+     * 下次 cron 触发（或再次手动触发）时由调度器按负载最小原则重新认领节点。
+     */
+    @Operation(summary ="手动重置任务的节点绑定")
+    @PostMapping(UrlConstant.Task.RESET_NODE)
+    public Result<Void> resetNode(@RequestParam(name = "id") Long id) {
+        taskService.resetNode(id);
+        return Result.success(null);
+    }
+
+    /**
+     * 批量重置全部任务的节点绑定，用于节点扩缩容后让所有任务重新洗牌。
+     * 同样不影响当前正在运行的执行。
+     */
+    @Operation(summary ="重置全部任务的节点绑定")
+    @PostMapping(UrlConstant.Task.RESET_ALL_NODES)
+    public Result<Integer> resetAllNodes() {
+        return Result.success(taskService.resetAllNodes());
+    }
+
+    /**
+     * 预览 Cron 表达式接下来的执行时间点。
+     *
+     * <p>刻意复用 {@link CronExpression}——{@code DynamicTaskScheduler} 注册调度用的
+     * {@code CronTrigger} 内部就是它，因此预览结果与真实触发时间完全一致，
+     * 不存在前端另写一套 cron 解析导致的偏差。
+     */
+    @Operation(summary ="预览 Cron 表达式接下来的执行时间点")
+    @GetMapping(UrlConstant.Task.CRON_PREVIEW)
+    public Result<List<String>> cronPreview(@RequestParam(name = "expr") String expr,
+                                            @RequestParam(name = "count", defaultValue = "10") int count) {
+        CronExpression cron;
+        try {
+            cron = CronExpression.parse(expr.trim());
+        } catch (IllegalArgumentException e) {
+            throw new BizException(ResultCodes.BIZ_ERROR, "Cron 表达式非法：" + e.getMessage());
+        }
+        int limit = Math.min(Math.max(count, 1), 50);
+        List<String> times = new ArrayList<>(limit);
+        LocalDateTime cursor = LocalDateTime.now();
+        for (int i = 0; i < limit; i++) {
+            cursor = cron.next(cursor);
+            // 表达式在可预见的未来不再触发（如指定了已过去的具体年份组合），提前收尾
+            if (cursor == null) break;
+            times.add(cursor.format(CRON_PREVIEW_FMT));
+        }
+        return Result.success(times);
     }
 }

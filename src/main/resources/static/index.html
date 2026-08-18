@@ -111,6 +111,25 @@ textarea{resize:vertical;font-family:'Cascadia Code','Fira Code',Consolas,monosp
 .cron-preset{padding:3px 10px;border-radius:99px;font-size:11px;font-weight:600;cursor:pointer;background:#ede9fe;color:#5b21b6;transition:all .15s}
 .cron-preset:hover,.cron-preset.sel{background:#6366f1;color:#fff}
 
+/* ===== Cron 执行时间预览 ===== */
+.cron-preview{margin-top:10px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px}
+.cron-preview-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.cron-preview-title{font-size:12px;font-weight:600;color:#334155}
+.cron-preview-hint{font-size:11px;color:#94a3b8}
+.cron-preview-hint.err{color:#ef4444}
+.cron-preview-list{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px}
+.cron-preview-item{display:flex;align-items:baseline;gap:6px;font-size:11.5px;color:#475569}
+.cron-preview-item .idx{flex:none;width:18px;height:18px;line-height:18px;text-align:center;border-radius:5px;
+  background:#e2e8f0;color:#64748b;font-size:10px;font-weight:600}
+.cron-preview-item.first .idx{background:#6366f1;color:#fff}
+.cron-preview-item .ts{font-family:'Cascadia Code','Fira Code',Consolas,monospace}
+.cron-preview-item .rel{color:#94a3b8;font-size:10.5px}
+
+/* ===== 节点列内联重置按钮 ===== */
+.btn-node-reset{margin-left:6px;padding:1px 6px;border:1px solid #e2e8f0;background:#fff;border-radius:6px;
+  cursor:pointer;font-size:11px;line-height:1.5;color:#64748b;transition:all .15s;vertical-align:middle}
+.btn-node-reset:hover{border-color:#6366f1;color:#6366f1;background:#eef2ff}
+
 /* ===== Headers dynamic list ===== */
 .header-row{display:flex;gap:6px;margin-bottom:6px;align-items:center}
 .header-row input{font-size:12px;padding:6px 10px}
@@ -268,6 +287,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
         </div>
         <div class="toolbar-right">
           <input type="text" id="taskSearch" placeholder="搜索任务名称..." style="width:200px" oninput="filterTasks()"/>
+          <button class="btn btn-neutral" onclick="resetAllNodes()" title="清空所有任务的节点绑定，下次触发时按负载重新分配">🔀 重置所有节点</button>
           <button class="btn btn-primary" onclick="openTaskModal()">+ 新增任务</button>
         </div>
       </div>
@@ -277,11 +297,11 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
             <thead>
               <tr>
                 <th>ID</th><th>任务名称</th><th>模型端点</th><th>Cron</th>
-                <th>TPS</th><th>线程数</th><th>时长</th><th>启用</th><th>状态</th><th>操作</th>
+                <th>TPS</th><th>线程数</th><th>时长</th><th>启用</th><th>状态</th><th>节点</th><th>操作</th>
               </tr>
             </thead>
             <tbody id="tasksTbody">
-              <tr class="empty-row"><td colspan="10">暂无数据（点击右上角 ↻ 刷新）</td></tr>
+              <tr class="empty-row"><td colspan="11">暂无数据（点击右上角 ↻ 刷新）</td></tr>
             </tbody>
           </table>
         </div>
@@ -332,12 +352,12 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
           <table>
             <thead>
               <tr>
-                <th>ID</th><th>任务名称</th><th>开始时间</th><th>结束时间</th>
+                <th>ID</th><th>任务名称</th><th>节点</th><th>开始时间</th><th>结束时间</th>
                 <th>总请求</th><th>成功（成功率）</th><th>失败</th><th>Token 产出</th><th>状态</th>
               </tr>
             </thead>
             <tbody id="executionsTbody">
-              <tr class="empty-row"><td colspan="9">暂无数据（点击右上角 ↻ 刷新）</td></tr>
+              <tr class="empty-row"><td colspan="10">暂无数据（点击右上角 ↻ 刷新）</td></tr>
             </tbody>
           </table>
         </div>
@@ -444,7 +464,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
               <span class="cron-preset" onclick="setCron('0 0 22 ? * MON-FRI',this)">工作日晚22:00</span>
               <span class="cron-preset" onclick="setCron('0 0 0 ? * SAT,SUN',this)">周末凌晨</span>
             </div>
-            <input type="text" id="tkCronExpr" placeholder="0 0 22 * * ?" oninput="clearCronPreset()"/>
+            <input type="text" id="tkCronExpr" placeholder="0 0 22 * * ?" oninput="clearCronPreset();schedulePreviewCron()"/>
             <span class="hint" style="margin-top:4px;display:block">Spring 6字段 Cron：秒 分 时 日 月 周</span>
           </div>
 
@@ -473,6 +493,15 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
               <strong>生成 Cron：</strong><span id="windowCronPreview" style="font-family:monospace">—</span>
               <span style="margin-left:8px;color:#7c3aed">时长：<strong id="windowDurPreview">—</strong></span>
             </div>
+          </div>
+
+          <!-- 执行时间预览（两种模式共用，均以 tkCronExpr 的当前值为准） -->
+          <div class="cron-preview">
+            <div class="cron-preview-head">
+              <span class="cron-preview-title">📅 接下来 10 次执行</span>
+              <span class="cron-preview-hint" id="cronPreviewHint">填写 Cron 后自动预览</span>
+            </div>
+            <div class="cron-preview-list" id="cronPreviewList"></div>
           </div>
         </div>
 
@@ -831,13 +860,19 @@ function populateTaskFilter(list) {
 function renderTasks(list) {
   document.getElementById('taskCount').textContent = list.length;
   const tbody = document.getElementById('tasksTbody');
-  if (!list.length) { tbody.innerHTML='<tr class="empty-row"><td colspan="10">暂无数据</td></tr>'; return; }
+  if (!list.length) { tbody.innerHTML='<tr class="empty-row"><td colspan="11">暂无数据</td></tr>'; return; }
   tbody.innerHTML = list.map(t => {
     const running = t.status === 'RUNNING';
     const durLabel = t.durationSeconds === -1 ? '<span class="tag tag-orange">∞ 长期</span>' : fmtDur(t.durationSeconds);
     const statusTag = running
       ? `<span class="tag tag-green"><span class="pulse" style="margin-right:4px"></span>运行中</span>`
       : `<span class="tag tag-gray">空闲</span>`;
+    // 节点列优先显示"当前实际执行节点"（运行中才有），否则显示粘性绑定节点
+    const nodeTag = t.currentNodeIp
+      ? `<span class="tag tag-green" title="当前正在此节点上执行"><span class="pulse" style="margin-right:4px"></span>${esc(t.currentNodeIp)}</span>`
+      : (t.assignedNode
+          ? `<span class="tag tag-cyan" title="粘性绑定节点，下次触发仍在此节点执行">${esc(t.assignedNode)}</span>`
+          : `<span class="tag tag-gray" title="尚未分配，首次触发时按负载最少原则自动分配">待分配</span>`);
     return `<tr>
       <td><code>${t.id}</code></td>
       <td><strong>${esc(t.name)}</strong></td>
@@ -847,6 +882,10 @@ function renderTasks(list) {
       <td>${durLabel}</td>
       <td>${t.enabled===1?'<span class="tag tag-green">是</span>':'<span class="tag tag-gray">否</span>'}</td>
       <td>${statusTag}</td>
+      <td style="white-space:nowrap">
+        ${nodeTag}
+        <button class="btn-node-reset" data-api="POST /api/tasks/reset-node?id=${t.id}" onclick="resetTaskNode(${t.id},'${esc(t.name)}')" title="重置节点绑定，下次触发时重新分配到负载最少的节点">🔀</button>
+      </td>
       <td style="white-space:nowrap">
         <button class="btn btn-neutral btn-sm btn-icon" data-api="GET /api/tasks/detail?id=${t.id}" onclick="editTask(${t.id})" title="编辑">✏️</button>
         ${running
@@ -899,6 +938,7 @@ function openTaskModal(task) {
   ).join('');
   if (!sel.innerHTML) sel.innerHTML = '<option value="">暂无可用端点</option>';
   openModal('taskModal');
+  previewCron();
 }
 
 function editTask(id) {
@@ -934,6 +974,28 @@ async function triggerTask(id) {
 async function stopTask(id) {
   try { await api('POST', `/api/tasks/stop?id=${id}`); toast('任务已停止'); await loadAll(); }
   catch(e) { toast(e.message,'error'); }
+}
+
+async function resetTaskNode(id, name) {
+  try {
+    await api('POST', `/api/tasks/reset-node?id=${id}`);
+    toast(`已重置「${name}」的节点绑定，下次触发将重新分配`);
+    await loadAll();
+  } catch(e) { toast(e.message,'error'); }
+}
+
+function resetAllNodes() {
+  document.getElementById('confirmMsg').textContent =
+    '确定要重置全部任务的节点绑定吗？下次触发时会按各节点负载重新分配，当前正在运行的任务不受影响。';
+  document.getElementById('confirmOkBtn').onclick = async () => {
+    try {
+      const n = await api('POST', '/api/tasks/reset-all-nodes');
+      closeModal('confirmModal');
+      toast(`已重置 ${n} 个任务的节点绑定`);
+      await loadAll();
+    } catch(e) { toast(e.message,'error'); }
+  };
+  openModal('confirmModal');
 }
 
 function delTask(id, name) {
@@ -1009,7 +1071,7 @@ function renderExecutions(list) {
   const taskId = document.getElementById('execFilterTask').value;
   const filtered = taskId ? list.filter(e => e.taskId == taskId) : list;
   const tbody = document.getElementById('executionsTbody');
-  if (!filtered.length) { tbody.innerHTML='<tr class="empty-row"><td colspan="9">暂无数据</td></tr>'; return; }
+  if (!filtered.length) { tbody.innerHTML='<tr class="empty-row"><td colspan="10">暂无数据</td></tr>'; return; }
   const stag = s => ({
     RUNNING: `<span class="tag tag-blue"><span class="pulse" style="margin-right:4px"></span>运行中</span>`,
     SUCCESS: `<span class="tag tag-green">成功</span>`,
@@ -1021,6 +1083,7 @@ function renderExecutions(list) {
     return `<tr data-exec-id="${e.id}">
       <td><code>${e.id}</code></td>
       <td>${esc(e.taskName||e.taskId)}</td>
+      <td>${e.nodeIp ? `<code style="font-size:11px">${esc(e.nodeIp)}</code>` : '-'}</td>
       <td style="white-space:nowrap;font-size:12px">${fmtTime(e.startTime)}</td>
       <td style="white-space:nowrap;font-size:12px">${fmtTime(e.endTime)}</td>
       <td class="cell-total">${(e.totalRequests||0).toLocaleString()}</td>
@@ -1046,8 +1109,63 @@ function setCron(expr, el) {
   document.getElementById('tkCronExpr').value = expr;
   document.querySelectorAll('.cron-preset').forEach(e=>e.classList.remove('sel'));
   el.classList.add('sel');
+  previewCron();
 }
 function clearCronPreset() { document.querySelectorAll('.cron-preset').forEach(e=>e.classList.remove('sel')); }
+
+// ===== Cron 执行时间预览 =====
+// 解析交给后端的 CronExpression（DynamicTaskScheduler 注册调度用的就是它），
+// 保证预览时间与真实触发时间一致，不在前端另写一套 cron 解析。
+let cronPreviewTimer = null;
+
+function schedulePreviewCron() {
+  clearTimeout(cronPreviewTimer);
+  cronPreviewTimer = setTimeout(previewCron, 300);   // 防抖：连续输入时只发最后一次
+}
+
+async function previewCron() {
+  const expr = document.getElementById('tkCronExpr').value.trim();
+  const list = document.getElementById('cronPreviewList');
+  const hint = document.getElementById('cronPreviewHint');
+  hint.classList.remove('err');
+  if (!expr) {
+    list.innerHTML = '';
+    hint.textContent = '填写 Cron 后自动预览';
+    return;
+  }
+  try {
+    const times = await api('GET', `/api/tasks/cron-preview?expr=${encodeURIComponent(expr)}&count=10`) || [];
+    if (!times.length) {
+      list.innerHTML = '';
+      hint.classList.add('err');
+      hint.textContent = '该表达式在未来不会再触发';
+      return;
+    }
+    hint.textContent = `首次触发 ${relTime(times[0])}`;
+    list.innerHTML = times.map((t, i) => `
+      <div class="cron-preview-item ${i === 0 ? 'first' : ''}">
+        <span class="idx">${i + 1}</span>
+        <span class="ts">${esc(t)}</span>
+        <span class="rel">${relTime(t)}</span>
+      </div>`).join('');
+  } catch(e) {
+    list.innerHTML = '';
+    hint.classList.add('err');
+    hint.textContent = e.message;
+  }
+}
+
+/** "yyyy-MM-dd HH:mm:ss" → 相对当前时间的中文描述，如 "3小时后" */
+function relTime(s) {
+  const diff = new Date(s.replace(' ', 'T')).getTime() - Date.now();
+  if (isNaN(diff)) return '';
+  const min = Math.round(diff / 60000);
+  if (min < 1)  return '即将触发';
+  if (min < 60) return min + ' 分钟后';
+  const hour = Math.round(min / 60);
+  if (hour < 24) return hour + ' 小时后';
+  return Math.round(hour / 24) + ' 天后';
+}
 
 function calcWindowCron() {
   const start = document.getElementById('tkWindowStart').value || '22:00';
@@ -1067,6 +1185,7 @@ function calcWindowCron() {
   document.getElementById('windowDurPreview').textContent = fmtDur(durSec);
   document.getElementById('tkDurationSeconds').value = durSec;
   setDurMode('fixed');
+  previewCron();
 }
 
 // ===== Duration helpers =====

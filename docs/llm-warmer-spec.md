@@ -95,6 +95,13 @@
 | POST | `/api/tasks/stop`       | 手动停止 | `?id=` |
 | GET  | `/api/tasks/running`    | 是否运行中 | `?id=` |
 | GET  | `/api/tasks/live-stats` | 实时统计 | `?id=` |
+| POST | `/api/tasks/reset-node` | 重置单个任务的节点绑定 | `?id=` |
+| POST | `/api/tasks/reset-all-nodes` | 重置全部任务的节点绑定 | — |
+| GET  | `/api/tasks/cron-preview` | 预览 Cron 接下来的执行时间点 | `?expr=&count=`（count 默认 10，上限 50） |
+
+> `cron-preview` 复用 Spring 的 `CronExpression`——`DynamicTaskScheduler` 注册调度用的 `CronTrigger`
+> 内部就是它，因此预览时间与真实触发时间严格一致，前端不再自行解析 cron。非法表达式返回业务错误码，
+> 错误信息即 Spring 的解析报错原文。
 
 ### 执行历史（/api/executions）
 
@@ -279,14 +286,30 @@ warm:
     enabled: ${WARM_SCHEDULER_ENABLED:false}
 ```
 
-### 5.2 同区多节点均分（Redis SETNX 分布式锁）
+### 5.2 同区多节点均分（粘性分配 + Redis SETNX 分布式锁兜底）
 
-**设计原则：**
-- 每个 Pod 启动时生成 UUID（`DynamicTaskScheduler.NODE_ID`），不依赖 IP，重启后自然变更
-- cron 触发时，每个 Pod 竞争 `SETNX warm:task:lock:{taskId}`
-- 抢到锁的 Pod 执行，其余静默跳过 → 多任务多 Pod 自然均摊
-- 任务结束时用 Lua 脚本原子释放（仅删除属于自己的 key，防误删）
-- Pod 崩溃时，key 依靠 TTL 自动过期，下次 cron 由其他 Pod 接管
+**背景**：最初版本纯靠"每个 Pod 都竞争 SETNX 锁，抢到的执行"来均分负载，问题是：均分效果依赖各 Pod
+到 Redis 的网络延迟差异，延迟低的 Pod 长期占优，容易出现"总有几台机器承担大部分任务"的偏斜，且无法
+知道某个任务当前具体跑在哪台机器上、也没有手动干预的手段。现改为**两层设计**：
+
+1. **粘性分配层（新增，主要负责均分）**：`DynamicTaskScheduler.ensureNodeAssignment` 在每次 cron
+   触发时先判断该任务的 `llmw_warm_task.assigned_node` 字段：
+   - 已绑定且绑定节点仍存活（见 `NodeRegistry`）→ 只有绑定节点本身会继续往下走，其余节点直接跳过，
+     不再参与该任务的锁竞争（减少无意义的 Redis 请求）。
+   - 未绑定，或原绑定节点已从存活列表消失（心跳超时）→ 触发节点按"当前存活节点里已绑定任务数最少"
+     原则选一个节点，用条件 `UPDATE ... WHERE assigned_node = 原值` 做原子抢占（先到先得，多节点
+     并发判断"未绑定"时只会有一个写入成功，其余重新读库拿到实际值即可，分配收敛而非要求每次必中）。
+   - 绑定关系**粘性持久化**，同一任务此后固定跑在同一节点，便于日志/监控对应排查；只有手动调用
+     `POST /api/tasks/reset-node?id=`（单个）或 `POST /api/tasks/reset-all-nodes`（全部，用于节点扩缩容后
+     整体重新洗牌）清空 `assigned_node` 后，下次触发才会重新分配（重置不影响当前正在运行的执行，
+     仅影响下一轮触发）。
+2. **执行互斥层（原有机制，不变，作为最终正确性保障）**：即便分配逻辑出现极端竞态（例如两个节点在同一
+   cron 周期都误以为自己是绑定节点），下面这一层 SETNX 锁仍能保证同一时刻只有一个节点真正执行：
+   - 每个 Pod 启动时生成 UUID（`DynamicTaskScheduler.NODE_ID`，与上面的分配用 IP 是两个独立概念），
+     仅用作锁归属校验，不依赖 IP，重启后自然变更。
+   - 通过绑定校验的节点竞争 `SETNX warm:task:lock:{taskId}`，抢到锁才真正执行。
+   - 任务结束时用 Lua 脚本原子释放（仅删除属于自己的 key，防误删）。
+   - Pod 崩溃时，key 依靠 TTL 自动过期，下次 cron 由（重新分配后的）负责节点接管。
 
 **锁 TTL 计算：**
 - 固定时长任务：`durationSeconds + 60`（60s 缓冲，防止任务刚结束锁就被重抢）
@@ -301,7 +324,30 @@ else
 end
 ```
 
-**手动 trigger 接口**：绕过锁直接执行，用于调试，不影响正常调度逻辑。
+**手动 trigger 接口**：绕过分配和锁直接在收到 HTTP 请求的节点执行，用于调试，不影响正常调度逻辑。
+
+### 5.2.1 节点存活注册（NodeRegistry）
+
+`NodeRegistry` 维护"当前哪些节点还活着"，供上面的粘性分配判断"原绑定节点是否已失效"、"存活节点里谁负载最小"。
+
+- **自身 IP**：优先读 K8s Downward API 注入的 `POD_IP` 环境变量，取不到则回退
+  `InetAddress.getLocalHost().getHostAddress()`。跑批区 Deployment 建议显式注入：
+  ```yaml
+  env:
+    - name: POD_IP
+      valueFrom:
+        fieldRef:
+          fieldPath: status.podIP
+  ```
+- **心跳**：`@Scheduled(fixedRate = 5000)`，每 5s 用 Lua 脚本把自身 IP + 时间戳原子合并进
+  `warm:nodes:registry`（单个 Redis key 存 `{ip: 最近心跳时间戳}` 的 JSON），同时清理过期条目、
+  `SETEX` 回写（60s TTL，全部节点都挂时整份数据自然过期）。
+- **存活判定**：读取时按"当前时间 - 心跳时间 ≤ 15s（心跳间隔的 3 倍，容忍抖动）"过滤。
+- **为什么用 Lua 脚本而不是新增 Java 方法**：`CacheProvider` 是刻意精简到只保留本项目已验证在内网
+  真实 SDK 里存在的 5 个方法（`get`/`setex`/`del`/`set`/`eval`，见 8.5 节），新增 Java 方法名有真实
+  SDK 不存在同名方法、合并后编译失败的风险。`eval` 执行的 Lua 脚本直接发给 Redis 服务端解释执行，
+  与客户端 SDK 无关（`cjson` 是 Redis 内置 Lua 库，非插件），所以心跳/存活发现完全通过 `eval` + `get`
+  实现，不需要在 `CacheProvider` 接口上新增任何方法。
 
 ### 5.3 Redis Key 规范
 
@@ -309,6 +355,9 @@ end
 warm:task:lock:{taskId}    分布式执行锁
                            TTL = durationSeconds + 60（长期任务 = 86400）
                            Value = Pod 启动时生成的 UUID
+
+warm:nodes:registry        节点存活注册表（单 key，JSON: {ip: 最近心跳时间戳}）
+                           TTL = 60s（滚动续期，全部节点失联时自然过期）
 ```
 
 Redis 连接由 `RedisConfig`（`JedisPool` 直连）管理，配置在 `application.yml` 的 `redis.local.host/port/password`（见 4.1.1）。
@@ -356,6 +405,7 @@ CREATE TABLE IF NOT EXISTS llmw_warm_task (
     request_body     TEXT                  COMMENT '完整请求体 JSON',
     enabled          TINYINT(1)   NOT NULL DEFAULT 1   COMMENT '0=禁用 1=启用',
     status           VARCHAR(20)  NOT NULL DEFAULT 'IDLE' COMMENT 'IDLE/RUNNING/STOPPED',
+    assigned_node    VARCHAR(64)           DEFAULT NULL COMMENT '粘性绑定的节点IP，为空=待分配',
     -- 内部规范基础字段（见本节末尾 6.1）
     creater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
     create_time      DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -380,6 +430,7 @@ CREATE TABLE IF NOT EXISTS llmw_task_execution (
     total_tokens   BIGINT      NOT NULL DEFAULT 0 COMMENT '累计 token 产出量',
     status         VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/STOPPED/FAILED',
     error_msg      VARCHAR(500)         COMMENT '异常信息',
+    node_ip        VARCHAR(64)          COMMENT '实际执行本次任务的节点IP',
     -- 内部规范基础字段（见本节末尾 6.1）
     creater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
     create_time    DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -548,7 +599,7 @@ public class ModelGateApplication { ... }
 ### 7.7 迁移检查清单
 
 **数据库**
-- [ ] 执行 `llmw_warm_task`、`llmw_task_execution` 表 DDL（统一 `llmw_` 前缀）
+- [ ] 执行 `llmw_warm_task`、`llmw_task_execution` 表 DDL（统一 `llmw_` 前缀），含 `assigned_node`/`node_ip` 两个节点分配相关字段
 - [ ] 检查 `llmw_model_endpoint` 是否需要补充 `http_method`、`request_headers` 字段
 
 **中间件**
@@ -586,6 +637,22 @@ public class ModelGateApplication { ... }
 `WarmExecutionEngine` 实现了 `@PreDestroy`：Pod 停机时会自动调用 `stop()` 终止所有运行中任务，将 `task_execution.status` 更新为 `STOPPED`，并释放 Redis 锁。
 
 无需额外配置，确保 K8s `terminationGracePeriodSeconds` ≥ 30s 即可。
+
+**重启后不会续跑（重要语义）**：执行是纯内存态（线程池 + `AtomicLong` 计数器都在 `runningMap` 里），
+进程一退出就彻底消失，**没有任何断点续跑机制**。因此：
+
+- 正常停机 → `@PreDestroy` 把执行记录收口为 `STOPPED`，任务状态回 `IDLE`；
+- 异常退出（`kill -9`、OOM、IDE 强制停止）→ 来不及收口，库里会残留 `status=RUNNING` 且 `end_time`
+  为空的**孤儿执行记录**。这类记录永远等不到 `finishExecution`，前端 `live-stats` 也永远查不到它
+  （内存态已随进程消失），会一直显示 0。
+- 为此 `WarmExecutionEngine` 增加了 `@PostConstruct reconcileOrphanedExecutions()`：**启动时**扫描所有
+  `status=RUNNING` 的执行记录（此刻 `runningMap` 必为空，说明这些必然是异常退出的遗留），统一改判为
+  `FAILED` 并写入 `error_msg='服务重启，执行被中断'`，同时把对应任务状态复位为 `IDLE`，使其能被下次
+  cron 正常触发。
+
+换言之：**重启后被中断的那次执行不会自动接着跑，只会被标记为失败**；任务本身要等下一个 cron 时间点
+才会重新触发（或手动点「触发」）。这是有意为之——预热任务是周期性的幂等动作，补跑一次残缺的执行
+没有意义，反而会打乱 TPS 与时间窗口的预期。
 
 ### 8.2 长期任务的 Redis 锁
 

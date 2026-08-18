@@ -7,9 +7,11 @@ import com.pab.ficc.ibp.modelgate.server.common.ResultCodes;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.CreateTaskRequestBO;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.UpdateTaskRequestBO;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpointEntity;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.TaskExecutionEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.WarmTaskVO;
 import com.pab.ficc.ibp.modelgate.server.mapper.ModelEndpointMapper;
+import com.pab.ficc.ibp.modelgate.server.mapper.TaskExecutionMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.WarmTaskMapper;
 import com.pab.ficc.ibp.modelgate.server.service.WarmTaskService;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +29,7 @@ public class WarmTaskServiceImpl implements WarmTaskService {
 
     private final WarmTaskMapper taskMapper;
     private final ModelEndpointMapper endpointMapper;
+    private final TaskExecutionMapper executionMapper;
 
     @Override
     public Long create(CreateTaskRequestBO req) {
@@ -85,7 +88,7 @@ public class WarmTaskServiceImpl implements WarmTaskService {
     public WarmTaskVO getById(Long id) {
         WarmTaskEntity task = requireTask(id);
         ModelEndpointEntity endpoint = endpointMapper.selectById(task.getEndpointId());
-        return toVO(task, endpoint);
+        return toVO(task, endpoint, runningNodeIps(List.of(id)).get(id));
     }
 
     @Override
@@ -99,9 +102,28 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         Map<Long, ModelEndpointEntity> endpointMap = endpointMapper.selectBatchIds(endpointIds)
                 .stream().collect(Collectors.toMap(ModelEndpointEntity::getId, Function.identity()));
 
+        // 同样批量查询进行中的执行记录，一次拿到"当前跑在哪个节点"
+        Map<Long, String> nodeIpMap = runningNodeIps(
+                tasks.stream().map(WarmTaskEntity::getId).collect(Collectors.toList()));
+
         return tasks.stream()
-                .map(t -> toVO(t, endpointMap.get(t.getEndpointId())))
+                .map(t -> toVO(t, endpointMap.get(t.getEndpointId()), nodeIpMap.get(t.getId())))
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * 批量查询这些任务当前进行中执行记录所在的节点 IP（taskId → nodeIp）。
+     * 同一任务理论上最多一条 RUNNING 记录，出现多条时取最后一条（保留冲突合并函数避免抛异常）。
+     */
+    private Map<Long, String> runningNodeIps(List<Long> taskIds) {
+        if (taskIds.isEmpty()) return Map.of();
+        return executionMapper.selectList(new LambdaQueryWrapper<TaskExecutionEntity>()
+                        .eq(TaskExecutionEntity::getStatus, "RUNNING")
+                        .in(TaskExecutionEntity::getTaskId, taskIds))
+                .stream()
+                .filter(e -> e.getNodeIp() != null)
+                .collect(Collectors.toMap(TaskExecutionEntity::getTaskId,
+                        TaskExecutionEntity::getNodeIp, (a, b) -> b));
     }
 
     @Override
@@ -121,6 +143,52 @@ public class WarmTaskServiceImpl implements WarmTaskService {
                         .set(WarmTaskEntity::getUpdateTime, LocalDateTime.now()));
     }
 
+    @Override
+    public WarmTaskEntity getEntityById(Long id) {
+        return taskMapper.selectById(id);
+    }
+
+    @Override
+    public boolean claimNode(Long taskId, String expectedOld, String newNode) {
+        LambdaUpdateWrapper<WarmTaskEntity> wrapper = new LambdaUpdateWrapper<WarmTaskEntity>()
+                .eq(WarmTaskEntity::getId, taskId)
+                .set(WarmTaskEntity::getAssignedNode, newNode)
+                .set(WarmTaskEntity::getUpdateTime, LocalDateTime.now());
+        if (expectedOld == null) {
+            wrapper.isNull(WarmTaskEntity::getAssignedNode);
+        } else {
+            wrapper.eq(WarmTaskEntity::getAssignedNode, expectedOld);
+        }
+        // 条件 UPDATE 天然做到了原子抢占：多节点并发调用时只有一个会命中并影响 1 行
+        return taskMapper.update(null, wrapper) > 0;
+    }
+
+    @Override
+    public Map<String, Long> countByAssignedNode() {
+        return taskMapper.selectList(new LambdaQueryWrapper<WarmTaskEntity>()
+                        .eq(WarmTaskEntity::getEnabled, 1)
+                        .isNotNull(WarmTaskEntity::getAssignedNode))
+                .stream()
+                .collect(Collectors.groupingBy(WarmTaskEntity::getAssignedNode, Collectors.counting()));
+    }
+
+    @Override
+    public void resetNode(Long id) {
+        taskMapper.update(null, new LambdaUpdateWrapper<WarmTaskEntity>()
+                .eq(WarmTaskEntity::getId, id)
+                .set(WarmTaskEntity::getAssignedNode, null)
+                .set(WarmTaskEntity::getUpdateTime, LocalDateTime.now()));
+    }
+
+    @Override
+    public int resetAllNodes() {
+        // 只更新确实有绑定的行，返回值即真实清空数量（未绑定的任务不计入）
+        return taskMapper.update(null, new LambdaUpdateWrapper<WarmTaskEntity>()
+                .isNotNull(WarmTaskEntity::getAssignedNode)
+                .set(WarmTaskEntity::getAssignedNode, null)
+                .set(WarmTaskEntity::getUpdateTime, LocalDateTime.now()));
+    }
+
     /** 查询任务，不存在则抛 404 业务异常 */
     private WarmTaskEntity requireTask(Long id) {
         WarmTaskEntity task = taskMapper.selectById(id);
@@ -128,8 +196,8 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         return task;
     }
 
-    /** 将实体转换为 VO（含端点名称冗余字段，避免前端二次查询） */
-    private WarmTaskVO toVO(WarmTaskEntity t, ModelEndpointEntity endpoint) {
+    /** 将实体转换为 VO（含端点名称、当前执行节点等冗余字段，避免前端二次查询） */
+    private WarmTaskVO toVO(WarmTaskEntity t, ModelEndpointEntity endpoint, String currentNodeIp) {
         WarmTaskVO vo = new WarmTaskVO();
         vo.setId(t.getId());
         vo.setName(t.getName());
@@ -142,6 +210,8 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         vo.setRequestBody(t.getRequestBody());
         vo.setEnabled(t.getEnabled());
         vo.setStatus(t.getStatus());
+        vo.setAssignedNode(t.getAssignedNode());
+        vo.setCurrentNodeIp(currentNodeIp);
         vo.setCreateTime(t.getCreateTime());
         vo.setUpdateTime(t.getUpdateTime());
         return vo;

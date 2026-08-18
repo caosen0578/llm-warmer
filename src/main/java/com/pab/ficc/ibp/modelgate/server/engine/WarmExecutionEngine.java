@@ -1,5 +1,6 @@
 package com.pab.ficc.ibp.modelgate.server.engine;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpointEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.TaskExecutionEntity;
@@ -7,12 +8,14 @@ import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.LiveStatsVO;
 import com.pab.ficc.ibp.modelgate.server.mapper.ModelEndpointMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.TaskExecutionMapper;
+import com.pab.ficc.ibp.modelgate.server.scheduler.NodeRegistry;
 import com.pab.ficc.ibp.modelgate.server.service.WarmTaskService;
 import com.pab.framework.redis.CacheProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -47,6 +50,7 @@ public class WarmExecutionEngine {
     private final ModelEndpointMapper endpointMapper;
     private final TaskExecutionMapper executionMapper;
     private final CacheProvider cacheProvider;
+    private final NodeRegistry nodeRegistry;
 
     /** 内存中保留的最近调用明细条数，用于实时监控面板展示 */
     private static final int RECENT_CALL_LIMIT = 50;
@@ -310,6 +314,30 @@ public class WarmExecutionEngine {
     }
 
     /**
+     * 启动自愈：JVM 非正常退出（kill -9、IDE 强制停止、OOM）不会走 {@link #onShutdown()}，
+     * 会遗留 status=RUNNING 但没有任何内存态的孤儿执行记录——runningMap 此时必为空，
+     * 这些记录永远等不到 finishExecution，前端 live-stats 轮询也永远查不到数据，只能显示 0。
+     * 启动时统一收口为 FAILED，并把对应任务状态从 RUNNING 复位为 IDLE，让任务能重新触发。
+     */
+    @PostConstruct
+    public void reconcileOrphanedExecutions() {
+        List<TaskExecutionEntity> orphaned = executionMapper.selectList(
+                new LambdaQueryWrapper<TaskExecutionEntity>().eq(TaskExecutionEntity::getStatus, "RUNNING"));
+        if (orphaned.isEmpty()) return;
+
+        LocalDateTime now = LocalDateTime.now();
+        for (TaskExecutionEntity execution : orphaned) {
+            executionMapper.update(null, new LambdaUpdateWrapper<TaskExecutionEntity>()
+                    .eq(TaskExecutionEntity::getId, execution.getId())
+                    .set(TaskExecutionEntity::getEndTime, now)
+                    .set(TaskExecutionEntity::getStatus, "FAILED")
+                    .set(TaskExecutionEntity::getErrorMsg, "服务重启，执行被中断"));
+            warmTaskService.updateStatus(execution.getTaskId(), "IDLE");
+        }
+        log.warn("[Engine] reconciled {} orphaned RUNNING execution(s) left by ungraceful shutdown", orphaned.size());
+    }
+
+    /**
      * 优雅停机：Spring 容器关闭时调用，确保所有运行中任务正常收尾。
      * 防止 Pod 重启后 task_execution 状态长期停留在 RUNNING。
      */
@@ -332,6 +360,7 @@ public class WarmExecutionEngine {
         execution.setFailCount(0L);
         execution.setTotalTokens(0L);
         execution.setStatus("RUNNING");
+        execution.setNodeIp(nodeRegistry.getSelfIp());
         execution.setIsDel("0");
         execution.setCreateTime(LocalDateTime.now());
         return execution;

@@ -14,7 +14,11 @@ import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Component;
 import redis.clients.jedis.params.SetParams;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
@@ -26,15 +30,22 @@ import java.util.concurrent.ScheduledFuture;
  * <ol>
  *   <li>启动时加载所有已启用任务，注册 cron 触发器。</li>
  *   <li>任务新增/更新/删除时动态调整调度（cancel + re-schedule）。</li>
- *   <li>cron 触发时通过 Redis SETNX 竞争锁，抢到锁的节点执行，其余静默跳过，
- *       实现多节点任务均分。</li>
+ *   <li>cron 触发时先由 {@link #ensureNodeAssignment} 判断本节点是否是该任务的粘性绑定节点，
+ *       只有绑定节点才会继续走 Redis SETNX 竞争锁执行，其余节点直接跳过。</li>
  * </ol>
  *
- * <p>多节点设计：
+ * <p>多节点设计（粘性分配 + 负载最小）：
  * <ul>
- *   <li>每个 Pod 启动时生成唯一 UUID（{@link #NODE_ID}），不依赖 IP，重启后自然变更。</li>
- *   <li>4 个任务 2 个节点时，自然竞争结果约为各承接 2 个，实现负载均摊。</li>
- *   <li>节点崩溃后，锁 TTL 到期，下次 cron 触发时其他节点自动接管。</li>
+ *   <li>每个 Pod 启动时生成唯一 UUID（{@link #NODE_ID}），仅用作 Redis 锁的持有者标识
+ *       （校验释放锁时的归属），不依赖 IP，重启后自然变更。</li>
+ *   <li>任务级别的节点归属用 IP（{@link NodeRegistry#getSelfIp()}）持久化在
+ *       {@code llmw_warm_task.assigned_node}：首次触发或手动重置后为空，由触发节点按
+ *       "当前存活节点里已绑定任务数最少" 原则认领，此后固定绑定在该节点，直到手动重置或
+ *       该节点从存活列表消失（{@link NodeRegistry} 心跳超时）才会被重新分配。</li>
+ *   <li>粘性绑定的好处是问题排查可预期（同一任务稳定跑在同一节点，日志/监控好对应），
+ *       代价是节点数量变化后旧任务不会自动重新洗牌，需要手动重置才会迁移。</li>
+ *   <li>节点崩溃后：心跳过期 → 不在存活列表 → 下次 cron 触发时任意存活节点会检测到绑定节点
+ *       已失效并重新认领；Redis 执行锁 TTL 到期这道兜底不变。</li>
  * </ul>
  *
  * <p>Zone 隔离：
@@ -73,6 +84,7 @@ public class DynamicTaskScheduler {
     private final WarmTaskService warmTaskService;
     private final WarmExecutionEngine executionEngine;
     private final CacheProvider cacheProvider;
+    private final NodeRegistry nodeRegistry;
 
     /**
      * Zone 级调度开关。
@@ -165,6 +177,11 @@ public class DynamicTaskScheduler {
      * 等价于 SETNX + EXPIRE 的线程安全版本。
      */
     private void tryAcquireAndExecute(WarmTaskEntity task) {
+        if (!ensureNodeAssignment(task)) {
+            log.debug("[Scheduler] task={} bound to another node, skip", task.getId());
+            return;
+        }
+
         String lockKey = LOCK_PREFIX + task.getId();
         long ttlSec = calcLockTtl(task);
 
@@ -182,6 +199,52 @@ public class DynamicTaskScheduler {
                 NODE_ID, task.getId(), task.getName(), ttlSec);
         // 将锁信息传入引擎，任务结束时由引擎负责释放锁
         executionEngine.execute(task, lockKey, NODE_ID);
+    }
+
+    // =========================================================================
+    // 节点粘性分配
+    // =========================================================================
+
+    /**
+     * 判断本节点是否为该任务当前绑定的节点；未绑定或原绑定节点已掉线时，尝试认领。
+     *
+     * <p>认领用条件 UPDATE（{@code WHERE assigned_node = 原值}）做原子抢占，多个节点同一
+     * cron 周期同时判断"未绑定"时只有一个会写入成功，其余节点重新读取实际落库值即可，
+     * 不要求每个周期都分配到本节点——分配收敛即可，执行互斥始终由下面的 Redis SETNX 锁兜底。
+     *
+     * @return true 表示本节点是（或刚认领成为）该任务负责节点，可以继续往下抢执行锁
+     */
+    private boolean ensureNodeAssignment(WarmTaskEntity task) {
+        List<String> alive = nodeRegistry.aliveNodes();
+        String assigned = task.getAssignedNode();
+        if (assigned != null && alive.contains(assigned)) {
+            return nodeRegistry.getSelfIp().equals(assigned);
+        }
+
+        String candidate = pickLeastLoadedNode(alive);
+        boolean claimed = warmTaskService.claimNode(task.getId(), assigned, candidate);
+        String finalAssigned;
+        if (claimed) {
+            finalAssigned = candidate;
+        } else {
+            // 抢占失败：以数据库里的实际值为准，可能是别的节点刚认领的结果
+            WarmTaskEntity fresh = warmTaskService.getEntityById(task.getId());
+            finalAssigned = fresh == null ? null : fresh.getAssignedNode();
+        }
+        return nodeRegistry.getSelfIp().equals(finalAssigned);
+    }
+
+    /**
+     * 从存活节点中选出当前已绑定任务数最少的一个；计数相同的节点先随机打散再取最小值，
+     * 避免"数组第一个节点"被固定偏向。
+     */
+    private String pickLeastLoadedNode(List<String> alive) {
+        Map<String, Long> counts = warmTaskService.countByAssignedNode();
+        List<String> shuffled = new ArrayList<>(alive);
+        Collections.shuffle(shuffled);
+        return shuffled.stream()
+                .min(Comparator.comparingLong(ip -> counts.getOrDefault(ip, 0L)))
+                .orElse(nodeRegistry.getSelfIp());
     }
 
     /**

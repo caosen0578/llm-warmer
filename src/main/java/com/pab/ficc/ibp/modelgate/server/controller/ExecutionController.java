@@ -63,6 +63,7 @@ public class ExecutionController {
             vo.setTotalTokens(e.getTotalTokens());
             vo.setStatus(e.getStatus());
             vo.setErrorMsg(e.getErrorMsg());
+            vo.setNodeIp(e.getNodeIp());
             return vo;
         }).collect(Collectors.toList());
 

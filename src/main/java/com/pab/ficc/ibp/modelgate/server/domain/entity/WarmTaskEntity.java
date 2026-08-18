@@ -41,4 +41,7 @@ public class WarmTaskEntity extends BaseEntity {
 
     /** IDLE / RUNNING / STOPPED */
     private String status;
+
+    /** 粘性绑定的节点 IP，null 表示待分配（首次触发或手动重置后由调度器重新分配） */
+    private String assignedNode;
 }
