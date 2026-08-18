@@ -9,7 +9,10 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -108,14 +111,42 @@ public class NodeRegistry {
         }
     }
 
-    /** 优先取 K8s Downward API 注入的 POD_IP，取不到则回退本机网络接口地址 */
+    /**
+     * 探测本机 IP，全程在程序内完成，不依赖 K8s Downward API 之类的环境变量注入，
+     * 部署侧零配置。
+     *
+     * <p>先试 {@link InetAddress#getLocalHost()}，绝大多数情况（含 K8s Pod）直接命中 Pod IP。
+     * 少数容器镜像的 {@code /etc/hosts} 会把主机名映射到回环地址，这时它返回 127.0.0.1，
+     * 拿来当节点身份会导致所有副本"同名"、分配与存活判断全部失准，因此加一层校验：
+     * 结果不可用时遍历网卡，取第一块「已启用、非回环、非子接口」网卡上的 IPv4 地址。
+     */
     private static String resolveSelfIp() {
-        String podIp = System.getenv("POD_IP");
-        if (podIp != null && !podIp.isBlank()) return podIp;
         try {
-            return InetAddress.getLocalHost().getHostAddress();
+            InetAddress local = InetAddress.getLocalHost();
+            if (isUsable(local)) return local.getHostAddress();
         } catch (Exception e) {
-            return "unknown";
+            log.debug("[NodeRegistry] getLocalHost failed, fall back to NIC scan: {}", e.getMessage());
         }
+        try {
+            for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!nic.isUp() || nic.isLoopback() || nic.isVirtual()) continue;
+                for (InetAddress addr : Collections.list(nic.getInetAddresses())) {
+                    if (isUsable(addr)) return addr.getHostAddress();
+                }
+            }
+        } catch (Exception e) {
+            log.error("[NodeRegistry] failed to resolve local ip from NICs: {}", e.getMessage());
+        }
+        // 兜底：宁可用固定占位串也不要抛异常导致启动失败，日志里能看出来是探测失败
+        log.error("[NodeRegistry] cannot determine local ip, node identity degraded to 'unknown'");
+        return "unknown";
+    }
+
+    /** IPv4 且非回环 / 非 0.0.0.0 / 非 169.254.x.x 链路本地地址，才可用作节点身份 */
+    private static boolean isUsable(InetAddress addr) {
+        return addr instanceof Inet4Address
+                && !addr.isLoopbackAddress()
+                && !addr.isAnyLocalAddress()
+                && !addr.isLinkLocalAddress();
     }
 }

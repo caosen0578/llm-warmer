@@ -361,15 +361,11 @@ cron 只在**那一瞬间**触发一次。一旦触发时刻所有 Pod 都不在
 
 `NodeRegistry` 维护"当前哪些节点还活着"，供上面的粘性分配判断"原绑定节点是否已失效"、"存活节点里谁负载最小"。
 
-- **自身 IP**：优先读 K8s Downward API 注入的 `POD_IP` 环境变量，取不到则回退
-  `InetAddress.getLocalHost().getHostAddress()`。跑批区 Deployment 建议显式注入：
-  ```yaml
-  env:
-    - name: POD_IP
-      valueFrom:
-        fieldRef:
-          fieldPath: status.podIP
-  ```
+- **自身 IP**：程序内自动探测，**部署侧零配置**，不需要注入 `POD_IP` 之类的环境变量。
+  先试 `InetAddress.getLocalHost()`（含 K8s Pod 在内绝大多数情况直接命中 Pod IP）；
+  少数容器镜像的 `/etc/hosts` 会把主机名映射到回环地址，导致它返回 `127.0.0.1`，
+  这种"所有副本同名"的结果会让分配与存活判断全部失准，因此加了一层校验——结果不可用时
+  遍历网卡，取第一块「已启用、非回环、非子接口」网卡上的 IPv4 地址。
 - **心跳**：`@Scheduled(fixedRate = 5000)`，每 5s 用 Lua 脚本把自身 IP + 时间戳原子合并进
   `warm:nodes:registry`（单个 Redis key 存 `{ip: 最近心跳时间戳}` 的 JSON），同时清理过期条目、
   `SETEX` 回写（60s TTL，全部节点都挂时整份数据自然过期）。
@@ -647,17 +643,10 @@ public class ModelGateApplication { ... }
 - [ ] 跑批区 K8s Deployment 添加 `WARM_SCHEDULER_ENABLED=true` 环境变量
 - [ ] 业务区 Deployment 不设置该变量（默认 false）
 - [ ] 确认跑批区与业务区共用同一个 Redis 集群（锁需要跨节点可见）
-- [ ] **跑批区 Deployment 用 Downward API 注入 `POD_IP`**（见 5.2.1）：不注入会回退
-      `InetAddress.getLocalHost()`，容器网络下可能拿到容器内网卡地址甚至 `127.0.0.1`，
-      导致节点身份不唯一、任务分配与存活判断失准
-      ```yaml
-      env:
-        - name: POD_IP
-          valueFrom:
-            fieldRef:
-              fieldPath: status.podIP
-      ```
 - [ ] 确认恢复扫描（5.2.2）只在跑批区生效——它与 cron 注册共用 `warm.scheduler.enabled` 开关
+- [ ] 上线后核对一遍任务列表的「节点」列 / 执行历史的 `node_ip`：应为各 Pod 的真实 IP。
+      节点 IP 由程序自动探测（见 5.2.1），无需任何部署配置；若这里显示 `127.0.0.1` 或
+      `unknown`，说明该镜像的网卡/hosts 环境特殊，需要排查（此时分配与存活判断会失准）
 
 **Swagger**
 - [ ] 确认 modelgate 已有 `springdoc-openapi-starter-webmvc-ui 2.8.9` 依赖（Boot 3）
