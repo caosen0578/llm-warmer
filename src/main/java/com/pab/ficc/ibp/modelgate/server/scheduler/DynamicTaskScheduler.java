@@ -1,19 +1,25 @@
 package com.pab.ficc.ibp.modelgate.server.scheduler;
 
+import com.pab.ficc.ibp.modelgate.server.domain.entity.TaskExecutionEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
 import com.pab.ficc.ibp.modelgate.server.engine.WarmExecutionEngine;
 import com.pab.ficc.ibp.modelgate.server.service.WarmTaskService;
 import com.pab.framework.redis.CacheProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Component;
 import redis.clients.jedis.params.SetParams;
 
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -67,18 +73,32 @@ public class DynamicTaskScheduler {
     private static final String LOCK_PREFIX = "warm:task:lock:";
 
     /**
-     * 锁 TTL 缓冲时间（秒）。
-     * 固定时长任务：TTL = durationSeconds + LOCK_BUFFER_SEC，
-     * 防止任务刚结束锁就过期、下次 cron 立即重触发的边界情况。
+     * 执行锁 TTL（秒）——<b>租约式</b>，与任务时长无关。
+     *
+     * <p>早期实现用「TTL = 任务时长 + 60s」，节点崩溃时会造成致命后果：崩溃进程没机会执行
+     * {@code releaseLock}，锁要等到整个任务时长走完才过期，于是这一整个运行窗口内谁都抢不到锁、
+     * 谁都无法接管——恰好把"重启后要能继续跑"这件事堵死（长期任务更是要堵 24h）。
+     *
+     * <p>改为短租约 + 运行期续租（{@code WarmExecutionEngine} 每
+     * {@code LOCK_RENEW_INTERVAL_SEC} 秒 EXPIRE 一次）：节点活着锁就一直有效；节点一死，
+     * 最多 {@code LOCK_TTL_SEC} 秒后锁自动过期，其他节点的恢复扫描即可接管。
      */
-    private static final long LOCK_BUFFER_SEC = 60;
+    public static final int LOCK_TTL_SEC = 90;
+
+    /** 恢复扫描间隔（毫秒）。窗口内最坏空档 = 本间隔，取 60s 兼顾及时性与数据库压力 */
+    private static final long RECOVERY_SWEEP_INTERVAL_MS = 60_000;
 
     /**
-     * 长期运行任务（durationSeconds=-1）的锁 TTL（24h）。
-     * 这类任务无自动结束时间，锁由 finishExecution 主动释放；
-     * 24h TTL 仅作为节点崩溃时的兜底保障。
+     * 首次恢复扫描的延迟（毫秒）。要大于 {@link NodeRegistry} 的存活窗口，
+     * 否则刚重启时被替换掉的旧 Pod IP 可能还没掉出心跳列表，会被误判为"仍有节点在跑"而不补跑。
      */
-    private static final long INDEFINITE_TTL_SEC = 86_400;
+    private static final long RECOVERY_INITIAL_DELAY_MS = 30_000;
+
+    /** 窗口剩余不足该秒数就不补跑了，避免刚起来就到点结束 */
+    private static final long MIN_RESUME_SECONDS = 60;
+
+    /** 反推窗口起点时的迭代上限，纯防御（正常 cron 在一个 duration 内的触发次数远小于此） */
+    private static final int MAX_CRON_SCAN = 10_000;
 
     private final ThreadPoolTaskScheduler taskScheduler;
     private final WarmTaskService warmTaskService;
@@ -181,24 +201,151 @@ public class DynamicTaskScheduler {
             log.debug("[Scheduler] task={} bound to another node, skip", task.getId());
             return;
         }
+        acquireLockAndExecute(task, "cron");
+    }
 
+    /**
+     * 抢 Redis 执行锁，成功则交给引擎执行。cron 触发与恢复补跑共用。
+     *
+     * @param task   要执行的任务（补跑场景里 durationSeconds 已被改写为窗口剩余时间）
+     * @param reason 仅用于日志，区分是 cron 正常触发还是 recovery 补跑
+     */
+    private boolean acquireLockAndExecute(WarmTaskEntity task, String reason) {
         String lockKey = LOCK_PREFIX + task.getId();
-        long ttlSec = calcLockTtl(task);
 
         // SET key nodeId NX EX ttl — 原子 SETNX+TTL，返回 "OK" 表示加锁成功
         String result = cacheProvider.set(lockKey, NODE_ID,
-                SetParams.setParams().nx().ex((int) ttlSec));
+                SetParams.setParams().nx().ex(LOCK_TTL_SEC));
 
         if (!"OK".equals(result)) {
             // 其他节点持有锁，本节点本次跳过
             log.debug("[Scheduler] task={} lock held by another node, skip", task.getId());
-            return;
+            return false;
         }
 
-        log.info("[Scheduler] node={} acquired lock for task={}[{}] ttl={}s",
-                NODE_ID, task.getId(), task.getName(), ttlSec);
-        // 将锁信息传入引擎，任务结束时由引擎负责释放锁
+        log.info("[Scheduler] node={}({}) acquired lock for task={}[{}] via {}",
+                NODE_ID, nodeRegistry.getSelfIp(), task.getId(), task.getName(), reason);
+        // 将锁信息传入引擎，运行期由引擎续租，结束时由引擎释放
         executionEngine.execute(task, lockKey, NODE_ID);
+        return true;
+    }
+
+    // =========================================================================
+    // 恢复补跑：让任务"在规定的时间窗口内一定在跑"
+    // =========================================================================
+
+    /**
+     * 周期性恢复扫描。cron 只在"那一瞬间"触发一次，一旦触发时刻所有 Pod 都不在（滚动重启、
+     * 扩缩容、驱逐），或者跑到一半 Pod 被重建，这一整个时间窗口就再也没人跑了——而配置 cron +
+     * 时长的本意恰恰是「这段时间必须有预热流量」。本扫描把语义从"到点触发一次"补成
+     * <b>"窗口内应当始终有人在跑"</b>。
+     *
+     * <p>每轮对每个启用任务判断：
+     * <ol>
+     *   <li>已经在某个<b>存活</b>节点上跑 → 什么都不做（存活判定见 {@link NodeRegistry}，
+     *       K8s 里 Pod 重建后 IP 全变，旧 IP 会在心跳窗口内自动掉出存活列表）；</li>
+     *   <li>否则先把失联节点留下的 RUNNING 孤儿记录收口为 FAILED；</li>
+     *   <li>再按 cron + durationSeconds 反推此刻是否落在某个运行窗口内，是则以
+     *       <b>窗口剩余时间</b>补跑（不是重新跑满一整个 duration，避免越过窗口尾巴）；</li>
+     *   <li>补跑同样要走节点分配 + Redis 锁，所以多副本同时扫描也只会有一个 Pod 真正跑起来，
+     *       且会自动重新编排到当前存活的新 IP 上。</li>
+     * </ol>
+     *
+     * <p>不补跑的两种情况：窗口内已经正常跑完（SUCCESS）、或被人工点过停止（STOPPED）——
+     * 后者是尊重人工干预，否则"停止"按钮在窗口期内会被下一轮扫描立刻推翻。
+     */
+    @Scheduled(fixedDelay = RECOVERY_SWEEP_INTERVAL_MS, initialDelay = RECOVERY_INITIAL_DELAY_MS)
+    public void recoverySweep() {
+        if (!schedulerEnabled) return;
+        LocalDateTime now = LocalDateTime.now();
+        for (WarmTaskEntity task : warmTaskService.listEnabledEntities()) {
+            try {
+                recoverTask(task, now);
+            } catch (Exception e) {
+                log.error("[Recovery] task={} sweep failed: {}", task.getId(), e.getMessage(), e);
+            }
+        }
+    }
+
+    private void recoverTask(WarmTaskEntity task, LocalDateTime now) {
+        // 已经在存活节点上跑着（可能就是本节点）→ 正常状态，不干预
+        if (executionEngine.isRunningOnAliveNode(task.getId())) return;
+
+        // 走到这里说明没人在跑：先给失联节点遗留的 RUNNING 记录收尸
+        int closed = executionEngine.reconcileOrphans(task.getId());
+        if (closed > 0) {
+            log.warn("[Recovery] task={}[{}] closed {} orphaned execution(s) from dead node(s)",
+                    task.getId(), task.getName(), closed);
+        }
+
+        Integer resumeSeconds = planResume(task, now);
+        if (resumeSeconds == null) return;
+
+        if (!ensureNodeAssignment(task)) return;   // 该由别的节点补跑
+
+        // 用窗口剩余时长跑完这一轮，锁 TTL 也随之收窄
+        WarmTaskEntity resumeTask = new WarmTaskEntity();
+        BeanUtils.copyProperties(task, resumeTask);
+        resumeTask.setDurationSeconds(resumeSeconds);
+
+        if (acquireLockAndExecute(resumeTask, "recovery")) {
+            log.warn("[Recovery] task={}[{}] resumed on node={} for remaining {}s",
+                    task.getId(), task.getName(), nodeRegistry.getSelfIp(), resumeSeconds);
+        }
+    }
+
+    /**
+     * 判断任务此刻是否应当处于运行状态。
+     *
+     * @return 本次应补跑的秒数（{@code -1} 表示长期任务、无限运行）；{@code null} 表示不该补跑
+     */
+    private Integer planResume(WarmTaskEntity task, LocalDateTime now) {
+        Integer duration = task.getDurationSeconds();
+
+        // 长期任务没有"窗口"概念：只看最近一次执行是不是被中断的。
+        // 人工停止会留下 STOPPED，正常不会被补跑；崩溃留下的是 FAILED，需要接着跑。
+        if (duration == null || duration <= 0) {
+            TaskExecutionEntity last = warmTaskService.latestExecution(task.getId());
+            return (last != null && "FAILED".equals(last.getStatus())) ? -1 : null;
+        }
+
+        LocalDateTime windowStart = windowStartAt(task.getCronExpr(), now, duration);
+        if (windowStart == null) return null;                     // 此刻不在任何运行窗口内
+
+        long remaining = Duration.between(now, windowStart.plusSeconds(duration)).getSeconds();
+        if (remaining < MIN_RESUME_SECONDS) return null;          // 只剩个尾巴，补跑没意义
+
+        // 本窗口内已经跑完或被人工停过 → 不再补跑
+        if (warmTaskService.hasSettledExecutionSince(task.getId(), windowStart)) return null;
+
+        return (int) remaining;
+    }
+
+    /**
+     * 反推 {@code now} 所处运行窗口的起点：从 {@code now - duration} 开始沿 cron 向后遍历触发点，
+     * 取最后一个 ≤ now 的。返回 null 表示此刻不在任何窗口内。
+     *
+     * <p>Spring 的 {@code CronExpression} 只提供 {@code next()}，没有 {@code previous()}，
+     * 所以用"从窗口最早可能起点向前推进"的方式反推；因为起点固定在 {@code now - duration}，
+     * 迭代次数 = 该时长内的触发次数，日级/小时级 cron 都只有个位数到几十次。
+     */
+    private LocalDateTime windowStartAt(String cronExpr, LocalDateTime now, int durationSeconds) {
+        CronExpression cron;
+        try {
+            cron = CronExpression.parse(cronExpr);
+        } catch (IllegalArgumentException e) {
+            log.error("[Recovery] invalid cron '{}': {}", cronExpr, e.getMessage());
+            return null;
+        }
+        LocalDateTime cursor = now.minusSeconds(durationSeconds);
+        LocalDateTime lastFire = null;
+        for (int i = 0; i < MAX_CRON_SCAN; i++) {
+            LocalDateTime next = cron.next(cursor);
+            if (next == null || next.isAfter(now)) break;
+            lastFire = next;
+            cursor = next;
+        }
+        return lastFire;
     }
 
     // =========================================================================
@@ -247,16 +394,4 @@ public class DynamicTaskScheduler {
                 .orElse(nodeRegistry.getSelfIp());
     }
 
-    /**
-     * 计算锁 TTL（秒）。
-     * <ul>
-     *   <li>固定时长任务：durationSeconds + 60s 缓冲</li>
-     *   <li>长期运行任务（-1 或 null）：86400s（24h），靠 stop/优雅停机主动释放</li>
-     * </ul>
-     */
-    private long calcLockTtl(WarmTaskEntity task) {
-        Integer dur = task.getDurationSeconds();
-        if (dur == null || dur <= 0) return INDEFINITE_TTL_SEC;
-        return dur + LOCK_BUFFER_SEC;
-    }
 }

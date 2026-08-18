@@ -2,9 +2,11 @@ package com.pab.ficc.ibp.modelgate.server.service;
 
 import com.pab.ficc.ibp.modelgate.server.domain.bo.CreateTaskRequestBO;
 import com.pab.ficc.ibp.modelgate.server.domain.bo.UpdateTaskRequestBO;
+import com.pab.ficc.ibp.modelgate.server.domain.entity.TaskExecutionEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.WarmTaskVO;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -45,4 +47,13 @@ public interface WarmTaskService {
      * @return 实际清空的任务数
      */
     int resetAllNodes();
+
+    /** 该任务最近一次执行记录（按开始时间倒序取第一条），没有则返回 null */
+    TaskExecutionEntity latestExecution(Long taskId);
+
+    /**
+     * 该任务在 {@code since} 之后是否已有"落定"的执行记录（SUCCESS=正常跑完 / STOPPED=人工停止）。
+     * 恢复补跑用它判断当前窗口是否已经跑过或被人工叫停，避免推翻人工干预。
+     */
+    boolean hasSettledExecutionSince(Long taskId, LocalDateTime since);
 }

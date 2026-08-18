@@ -181,6 +181,24 @@ public class WarmTaskServiceImpl implements WarmTaskService {
     }
 
     @Override
+    public TaskExecutionEntity latestExecution(Long taskId) {
+        List<TaskExecutionEntity> rows = executionMapper.selectList(
+                new LambdaQueryWrapper<TaskExecutionEntity>()
+                        .eq(TaskExecutionEntity::getTaskId, taskId)
+                        .orderByDesc(TaskExecutionEntity::getStartTime)
+                        .last("LIMIT 1"));
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    @Override
+    public boolean hasSettledExecutionSince(Long taskId, LocalDateTime since) {
+        return executionMapper.selectCount(new LambdaQueryWrapper<TaskExecutionEntity>()
+                .eq(TaskExecutionEntity::getTaskId, taskId)
+                .ge(TaskExecutionEntity::getStartTime, since)
+                .in(TaskExecutionEntity::getStatus, "SUCCESS", "STOPPED")) > 0;
+    }
+
+    @Override
     public int resetAllNodes() {
         // 只更新确实有绑定的行，返回值即真实清空数量（未绑定的任务不计入）
         return taskMapper.update(null, new LambdaUpdateWrapper<WarmTaskEntity>()

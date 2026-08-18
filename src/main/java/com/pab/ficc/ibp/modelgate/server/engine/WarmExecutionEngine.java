@@ -8,6 +8,7 @@ import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.vo.LiveStatsVO;
 import com.pab.ficc.ibp.modelgate.server.mapper.ModelEndpointMapper;
 import com.pab.ficc.ibp.modelgate.server.mapper.TaskExecutionMapper;
+import com.pab.ficc.ibp.modelgate.server.scheduler.DynamicTaskScheduler;
 import com.pab.ficc.ibp.modelgate.server.scheduler.NodeRegistry;
 import com.pab.ficc.ibp.modelgate.server.service.WarmTaskService;
 import com.pab.framework.redis.CacheProvider;
@@ -23,6 +24,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
 
 /**
  * 预热任务执行引擎。
@@ -67,6 +69,21 @@ public class WarmExecutionEngine {
             "if redis.call('get', KEYS[1]) == ARGV[1] " +
             "then return redis.call('del', KEYS[1]) " +
             "else return 0 end";
+
+    /**
+     * Lua 原子续租脚本：仅当锁仍属于本节点时才续 TTL。
+     * 若锁已因本节点卡死/网络分区被别人接管，返回 0，此时本节点不应再续（否则会踩掉新持有者）。
+     */
+    private static final String RENEW_LOCK_LUA =
+            "if redis.call('get', KEYS[1]) == ARGV[1] " +
+            "then return redis.call('expire', KEYS[1], ARGV[2]) " +
+            "else return 0 end";
+
+    /**
+     * 锁续租间隔（秒）。取 TTL 的 1/3，允许连续丢失两次续租仍不失锁，
+     * 容忍 GC 停顿与 Redis 短暂抖动。
+     */
+    private static final int LOCK_RENEW_INTERVAL_SEC = DynamicTaskScheduler.LOCK_TTL_SEC / 3;
 
     /**
      * 当前节点正在运行的任务映射。
@@ -183,6 +200,13 @@ public class WarmExecutionEngine {
                 totalRequests, successCount, failCount, totalTokens, stopped,
                 startTimeMs, recentCalls, lockKey, lockOwner));
 
+        // 执行锁是短租约（见 DynamicTaskScheduler.LOCK_TTL_SEC），运行期必须持续续租；
+        // 本节点一旦崩溃就不再续租，锁很快自然过期，别的节点才能接管这个窗口。
+        if (lockKey != null) {
+            rateScheduler.scheduleAtFixedRate(() -> renewLock(lockKey, lockOwner),
+                    LOCK_RENEW_INTERVAL_SEC, LOCK_RENEW_INTERVAL_SEC, TimeUnit.SECONDS);
+        }
+
         // 固定时长任务：到期后由 rateScheduler 自动触发收尾
         if (!indefinite) {
             rateScheduler.schedule(
@@ -293,6 +317,22 @@ public class WarmExecutionEngine {
                 taskId, finalStatus, totalRequests.get(), totalTokens.get());
     }
 
+    /** 续租执行锁；锁已不属于本节点时静默放弃（说明本节点被判定失联、任务已被接管） */
+    private void renewLock(String lockKey, String lockOwner) {
+        try {
+            Object result = cacheProvider.eval(
+                    RENEW_LOCK_LUA,
+                    Collections.singletonList(lockKey),
+                    Arrays.asList(lockOwner, String.valueOf(DynamicTaskScheduler.LOCK_TTL_SEC)));
+            if (!Long.valueOf(1L).equals(result)) {
+                log.warn("[Engine] lock key={} no longer owned by this node, renew skipped", lockKey);
+            }
+        } catch (Exception e) {
+            // 续租失败不中断任务：Redis 抖动是常态，还有两次重试机会（TTL = 3 倍续租间隔）
+            log.warn("[Engine] failed to renew lock key={}: {}", lockKey, e.getMessage());
+        }
+    }
+
     /**
      * 通过 Lua 脚本原子释放 Redis 锁。
      * 原子性保证：get + del 在同一 Lua 调用中执行，不存在 TOCTOU 竞争。
@@ -314,27 +354,88 @@ public class WarmExecutionEngine {
     }
 
     /**
-     * 启动自愈：JVM 非正常退出（kill -9、IDE 强制停止、OOM）不会走 {@link #onShutdown()}，
-     * 会遗留 status=RUNNING 但没有任何内存态的孤儿执行记录——runningMap 此时必为空，
-     * 这些记录永远等不到 finishExecution，前端 live-stats 轮询也永远查不到数据，只能显示 0。
-     * 启动时统一收口为 FAILED，并把对应任务状态从 RUNNING 复位为 IDLE，让任务能重新触发。
+     * 启动自愈：JVM 非正常退出（kill -9、Pod 被驱逐、OOM）不会走 {@link #onShutdown()}，
+     * 会遗留 status=RUNNING 但没有任何内存态的孤儿执行记录，这些记录永远等不到 finishExecution，
+     * 前端 live-stats 也永远查不到数据（内存态已随进程消失），只能一直显示 0。
+     *
+     * <p>本方法只做"收尸"，不负责补跑；补跑由
+     * {@code DynamicTaskScheduler.recoverySweep()} 按 cron 窗口判断后接管。
      */
     @PostConstruct
-    public void reconcileOrphanedExecutions() {
-        List<TaskExecutionEntity> orphaned = executionMapper.selectList(
-                new LambdaQueryWrapper<TaskExecutionEntity>().eq(TaskExecutionEntity::getStatus, "RUNNING"));
-        if (orphaned.isEmpty()) return;
+    public void reconcileOnStartup() {
+        // 本 JVM 刚启动，runningMap 必然是空的：任何"声称正跑在本机 IP 上"的 RUNNING 记录，
+        // 都只可能是上一个生命周期留下的。这一步不能靠心跳存活判断——K8s 里容器原地重启
+        // （crashloop、探针失败）Pod IP 是不变的，旧记录的 node_ip 恰好等于新进程的 selfIp，
+        // 看起来永远"存活"，光靠 reconcileOrphans 会漏掉。
+        // 只处理本机 IP 与历史无 IP 记录，绝不碰其他节点的，多副本下同样安全。
+        String selfIp = nodeRegistry.getSelfIp();
+        List<TaskExecutionEntity> stale = executionMapper.selectList(
+                new LambdaQueryWrapper<TaskExecutionEntity>()
+                        .eq(TaskExecutionEntity::getStatus, "RUNNING")
+                        .and(w -> w.eq(TaskExecutionEntity::getNodeIp, selfIp)
+                                   .or().isNull(TaskExecutionEntity::getNodeIp)));
+        int closed = closeAll(stale, "服务重启，执行被中断");
+        if (closed > 0) {
+            log.warn("[Engine] startup reconciled {} stale RUNNING execution(s) left on {} by the previous run",
+                    closed, selfIp);
+        }
+    }
 
+    /**
+     * 把"记录还是 RUNNING、但所在节点已不在存活列表里"的执行收口为 FAILED，并将对应任务状态复位为 IDLE。
+     *
+     * <p><b>存活判定是关键</b>：多副本部署时，滚动重启期间另一个 Pod 可能正合法地跑着这个任务，
+     * 不能一律当成孤儿（否则会把别人正在写的执行记录改坏）。因此只处理 {@code node_ip} 已从
+     * {@link NodeRegistry} 心跳列表消失（或压根没记 IP）的记录。
+     *
+     * @param taskId 只处理该任务；传 {@code null} 表示全表扫描
+     * @return 实际收口的执行记录条数
+     */
+    public int reconcileOrphans(Long taskId) {
+        LambdaQueryWrapper<TaskExecutionEntity> wrapper = new LambdaQueryWrapper<TaskExecutionEntity>()
+                .eq(TaskExecutionEntity::getStatus, "RUNNING");
+        if (taskId != null) wrapper.eq(TaskExecutionEntity::getTaskId, taskId);
+        List<TaskExecutionEntity> running = executionMapper.selectList(wrapper);
+        if (running.isEmpty()) return 0;
+
+        Collection<String> alive = nodeRegistry.aliveNodes();
+        List<TaskExecutionEntity> orphans = running.stream()
+                // 本节点内存里还有上下文 → 就是本节点正在跑的，跳过
+                .filter(e -> !runningMap.containsKey(e.getTaskId()))
+                // 记录所属节点仍在心跳 → 别的 Pod 正在跑，不能碰
+                .filter(e -> e.getNodeIp() == null || !alive.contains(e.getNodeIp()))
+                .collect(Collectors.toList());
+        return closeAll(orphans, "节点失联或服务重启，执行被中断");
+    }
+
+    /** 把这些执行记录收口为 FAILED 并把对应任务复位为 IDLE，返回实际写成功的条数 */
+    private int closeAll(List<TaskExecutionEntity> executions, String errorMsg) {
         LocalDateTime now = LocalDateTime.now();
-        for (TaskExecutionEntity execution : orphaned) {
-            executionMapper.update(null, new LambdaUpdateWrapper<TaskExecutionEntity>()
+        int closed = 0;
+        for (TaskExecutionEntity execution : executions) {
+            int rows = executionMapper.update(null, new LambdaUpdateWrapper<TaskExecutionEntity>()
                     .eq(TaskExecutionEntity::getId, execution.getId())
+                    .eq(TaskExecutionEntity::getStatus, "RUNNING")   // 乐观校验，避免与并发收尾互相覆盖
                     .set(TaskExecutionEntity::getEndTime, now)
                     .set(TaskExecutionEntity::getStatus, "FAILED")
-                    .set(TaskExecutionEntity::getErrorMsg, "服务重启，执行被中断"));
-            warmTaskService.updateStatus(execution.getTaskId(), "IDLE");
+                    .set(TaskExecutionEntity::getErrorMsg, errorMsg));
+            if (rows > 0) {
+                warmTaskService.updateStatus(execution.getTaskId(), "IDLE");
+                closed++;
+            }
         }
-        log.warn("[Engine] reconciled {} orphaned RUNNING execution(s) left by ungraceful shutdown", orphaned.size());
+        return closed;
+    }
+
+    /** 该任务是否正在某个「存活」节点上执行（跨节点视角，与 {@link #isRunning} 的本节点视角不同） */
+    public boolean isRunningOnAliveNode(Long taskId) {
+        if (runningMap.containsKey(taskId)) return true;
+        Collection<String> alive = nodeRegistry.aliveNodes();
+        return executionMapper.selectList(new LambdaQueryWrapper<TaskExecutionEntity>()
+                        .eq(TaskExecutionEntity::getStatus, "RUNNING")
+                        .eq(TaskExecutionEntity::getTaskId, taskId))
+                .stream()
+                .anyMatch(e -> e.getNodeIp() != null && alive.contains(e.getNodeIp()));
     }
 
     /**

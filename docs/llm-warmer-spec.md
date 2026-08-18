@@ -311,20 +311,51 @@ warm:
    - 任务结束时用 Lua 脚本原子释放（仅删除属于自己的 key，防误删）。
    - Pod 崩溃时，key 依靠 TTL 自动过期，下次 cron 由（重新分配后的）负责节点接管。
 
-**锁 TTL 计算：**
-- 固定时长任务：`durationSeconds + 60`（60s 缓冲，防止任务刚结束锁就被重抢）
-- 长期运行任务（`-1`）：`86400`（24h），由 `stop()` / 优雅停机主动释放
+**锁 TTL：租约式，固定 90s，与任务时长无关（`DynamicTaskScheduler.LOCK_TTL_SEC`）**
 
-**Lua 原子释放脚本：**
+> ⚠️ 早期实现是「TTL = 任务时长 + 60s」，这在节点崩溃时会造成致命后果，实测已复现：崩溃进程没机会
+> 执行 `releaseLock`，锁要等整个任务时长走完才过期，于是**这一整个运行窗口内谁都抢不到锁、谁都无法
+> 接管**——恰好把"重启后要能继续跑"这件事堵死；长期任务（`-1`，TTL 24h）更是要堵一整天。
+>
+> 现改为**短租约 + 运行期续租**：`WarmExecutionEngine` 在任务运行期间每 30s（TTL 的 1/3，容忍连续
+> 丢两次续租）用 Lua 脚本 `EXPIRE` 一次。节点活着锁就一直有效；节点一死不再续租，最多 90s 后锁自动
+> 过期，其他节点的恢复扫描即可接管。
+
+**Lua 原子脚本（均为"仅当锁属于本节点"才操作，防止踩掉新持有者）：**
 ```lua
-if redis.call('get', KEYS[1]) == ARGV[1] then
-    return redis.call('del', KEYS[1])
-else
-    return 0   -- 非本节点持有，跳过
-end
+-- 释放
+if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end
+-- 续租
+if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end
 ```
 
 **手动 trigger 接口**：绕过分配和锁直接在收到 HTTP 请求的节点执行，用于调试，不影响正常调度逻辑。
+
+### 5.2.2 恢复补跑扫描（保证"窗口内一定有人在跑"）
+
+cron 只在**那一瞬间**触发一次。一旦触发时刻所有 Pod 都不在（滚动发布、扩缩容、驱逐、崩溃），
+或者跑到一半 Pod 被重建，这一整个时间窗口就再也没人跑了——而"配 cron + 时长"的本意恰恰是
+**这段时间必须有预热流量**。为此 `DynamicTaskScheduler.recoverySweep()`（`@Scheduled`，每 60s，
+首次延迟 30s 以等旧 Pod 心跳过期）把语义从"到点触发一次"补成**"窗口内应当始终有人在跑"**。
+
+每轮对每个启用任务判断：
+
+1. 已在某个**存活**节点上跑 → 不干预；
+2. 否则先把失联节点遗留的 `RUNNING` 孤儿记录收口为 `FAILED`；
+3. 按 cron + `durationSeconds` **反推**此刻是否落在某个运行窗口内
+   （Spring 的 `CronExpression` 只有 `next()` 没有 `previous()`，所以从 `now - duration` 起沿
+   cron 向后推进，取最后一个 ≤ now 的触发点作为窗口起点）；
+4. 在窗口内则以**窗口剩余时间**补跑（不是重新跑满一整个 duration，避免越过窗口尾巴）；
+5. 补跑同样要过节点分配 + Redis 锁，多副本同时扫描也只有一个 Pod 真正跑起来，
+   且会自动重新编排到**当前存活的新 IP** 上。
+
+**不补跑的情况**：
+- 窗口剩余不足 60s（`MIN_RESUME_SECONDS`，起来就到点，没意义）；
+- 本窗口内已有 `SUCCESS`（正常跑完）或 `STOPPED`（人工点过停止）的执行记录——后者是尊重人工干预，
+  否则"停止"按钮在窗口期内会被下一轮扫描立刻推翻；
+- 长期任务（`-1`）没有窗口概念，只在"最近一次执行是 `FAILED`（被中断）"时补跑，人工 `STOPPED` 不补。
+
+**故障恢复时延**：锁过期（≤90s）+ 扫描间隔（≤60s），最坏约 2.5 分钟，相对小时级窗口可忽略。
 
 ### 5.2.1 节点存活注册（NodeRegistry）
 
@@ -352,8 +383,8 @@ end
 ### 5.3 Redis Key 规范
 
 ```
-warm:task:lock:{taskId}    分布式执行锁
-                           TTL = durationSeconds + 60（长期任务 = 86400）
+warm:task:lock:{taskId}    分布式执行锁（租约式）
+                           TTL = 90s 固定，运行期每 30s 由引擎续租；节点崩溃后 ≤90s 自动过期
                            Value = Pod 启动时生成的 UUID
 
 warm:nodes:registry        节点存活注册表（单 key，JSON: {ip: 最近心跳时间戳}）
@@ -616,6 +647,17 @@ public class ModelGateApplication { ... }
 - [ ] 跑批区 K8s Deployment 添加 `WARM_SCHEDULER_ENABLED=true` 环境变量
 - [ ] 业务区 Deployment 不设置该变量（默认 false）
 - [ ] 确认跑批区与业务区共用同一个 Redis 集群（锁需要跨节点可见）
+- [ ] **跑批区 Deployment 用 Downward API 注入 `POD_IP`**（见 5.2.1）：不注入会回退
+      `InetAddress.getLocalHost()`，容器网络下可能拿到容器内网卡地址甚至 `127.0.0.1`，
+      导致节点身份不唯一、任务分配与存活判断失准
+      ```yaml
+      env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+      ```
+- [ ] 确认恢复扫描（5.2.2）只在跑批区生效——它与 cron 注册共用 `warm.scheduler.enabled` 开关
 
 **Swagger**
 - [ ] 确认 modelgate 已有 `springdoc-openapi-starter-webmvc-ui 2.8.9` 依赖（Boot 3）
@@ -638,25 +680,36 @@ public class ModelGateApplication { ... }
 
 无需额外配置，确保 K8s `terminationGracePeriodSeconds` ≥ 30s 即可。
 
-**重启后不会续跑（重要语义）**：执行是纯内存态（线程池 + `AtomicLong` 计数器都在 `runningMap` 里），
-进程一退出就彻底消失，**没有任何断点续跑机制**。因此：
+**重启语义：单次执行不"断点续传"，但任务会在窗口内被重新拉起**
 
-- 正常停机 → `@PreDestroy` 把执行记录收口为 `STOPPED`，任务状态回 `IDLE`；
-- 异常退出（`kill -9`、OOM、IDE 强制停止）→ 来不及收口，库里会残留 `status=RUNNING` 且 `end_time`
-  为空的**孤儿执行记录**。这类记录永远等不到 `finishExecution`，前端 `live-stats` 也永远查不到它
-  （内存态已随进程消失），会一直显示 0。
-- 为此 `WarmExecutionEngine` 增加了 `@PostConstruct reconcileOrphanedExecutions()`：**启动时**扫描所有
-  `status=RUNNING` 的执行记录（此刻 `runningMap` 必为空，说明这些必然是异常退出的遗留），统一改判为
-  `FAILED` 并写入 `error_msg='服务重启，执行被中断'`，同时把对应任务状态复位为 `IDLE`，使其能被下次
-  cron 正常触发。
+执行是纯内存态（线程池 + `AtomicLong` 计数器都在 `runningMap` 里），进程一退就没了，被中断的那条
+执行记录不会接着累加。但**任务本身会由恢复扫描（5.2.2）在窗口内重新跑起来**，开一条新的执行记录，
+跑完窗口剩余时间——这正是"配了 cron 时间范围就要保证这段时间有流量"的诉求。
 
-换言之：**重启后被中断的那次执行不会自动接着跑，只会被标记为失败**；任务本身要等下一个 cron 时间点
-才会重新触发（或手动点「触发」）。这是有意为之——预热任务是周期性的幂等动作，补跑一次残缺的执行
-没有意义，反而会打乱 TPS 与时间窗口的预期。
+三种收尾路径：
+
+| 场景 | 执行记录 | 任务是否重新跑起来 |
+|---|---|---|
+| 正常停机（`@PreDestroy`） | `STOPPED` | 视为人工/受控停止，本窗口内**不**补跑 |
+| 人工点停止 | `STOPPED` | 本窗口内**不**补跑（尊重人工干预） |
+| 异常退出（`kill -9`、OOM、Pod 驱逐） | `FAILED`，`error_msg='服务重启，执行被中断'` | **会**在窗口内补跑，剩余时间 |
+
+孤儿记录的清理分两处，缺一不可：
+
+- `WarmExecutionEngine.reconcileOnStartup()`（`@PostConstruct`）：只收口 `node_ip` **等于本机 IP**
+  或为空的 `RUNNING` 记录。**不能用心跳存活判断**——K8s 里容器原地重启（crashloop、探针失败）
+  **Pod IP 是不变的**，旧记录的 `node_ip` 恰好等于新进程的 `selfIp`，看起来永远"存活"，只靠存活
+  判断会永远漏掉它。而本 JVM 刚启动、`runningMap` 必为空，任何声称跑在本机 IP 上的记录都只可能是
+  上一个生命周期的遗留，可以放心收口；只碰本机 IP，多副本下同样安全。
+- `WarmExecutionEngine.reconcileOrphans(taskId)`（恢复扫描每轮调用）：收口 `node_ip` 已从
+  `NodeRegistry` 心跳列表消失的记录，即**其他** Pod 死掉留下的。此处**必须**做存活判断，
+  否则滚动重启期间会把另一个 Pod 正在写的执行记录改坏。
 
 ### 8.2 长期任务的 Redis 锁
 
-`durationSeconds=-1` 的任务锁 TTL 为 24h。若节点异常未触发 `@PreDestroy`，最多 24h 后锁自动释放，下次 cron 触发时其他节点可接管。
+`durationSeconds=-1` 的任务与固定时长任务用同一套 90s 租约锁（见 5.2）：运行期每 30s 续租，
+节点异常未触发 `@PreDestroy` 时最多 90s 后锁自动过期，恢复扫描随即接管——不再像早期实现那样
+要等 24h。长期任务没有窗口概念，恢复扫描只在"最近一次执行是 `FAILED`"时补跑。
 
 ### 8.3 TPS 与线程数配置建议
 
