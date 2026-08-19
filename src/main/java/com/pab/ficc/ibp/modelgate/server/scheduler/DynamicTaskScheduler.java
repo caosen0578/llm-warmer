@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
@@ -99,6 +100,7 @@ public class DynamicTaskScheduler {
 
     /** 反推窗口起点时的迭代上限，纯防御（正常 cron 在一个 duration 内的触发次数远小于此） */
     private static final int MAX_CRON_SCAN = 10_000;
+
 
     private final ThreadPoolTaskScheduler taskScheduler;
     private final WarmTaskService warmTaskService;
@@ -257,6 +259,11 @@ public class DynamicTaskScheduler {
     @Scheduled(fixedDelay = RECOVERY_SWEEP_INTERVAL_MS, initialDelay = RECOVERY_INITIAL_DELAY_MS)
     public void recoverySweep() {
         if (!schedulerEnabled) return;
+
+        // 节点健康检查：先把指向已失联节点的绑定清掉。Pod 重建后 IP 全变，旧绑定会一直挂着死 IP，
+        // 既让页面显示错误的执行机，也会让 pickLeastLoadedNode 的负载统计失真。
+        purgeDeadNodeAssignments();
+
         LocalDateTime now = LocalDateTime.now();
         for (WarmTaskEntity task : warmTaskService.listEnabledEntities()) {
             try {
@@ -264,6 +271,19 @@ public class DynamicTaskScheduler {
             } catch (Exception e) {
                 log.error("[Recovery] task={} sweep failed: {}", task.getId(), e.getMessage(), e);
             }
+        }
+    }
+
+    /** 清理指向失联节点的 assigned_node，让它们回到"待分配"，下轮按存活节点重新编排 */
+    private void purgeDeadNodeAssignments() {
+        try {
+            List<String> alive = nodeRegistry.aliveNodes();
+            int cleared = warmTaskService.clearAssignmentsNotIn(alive);
+            if (cleared > 0) {
+                log.warn("[Recovery] cleared {} task assignment(s) pointing at dead node(s); alive={}", cleared, alive);
+            }
+        } catch (Exception e) {
+            log.error("[Recovery] purge dead node assignments failed: {}", e.getMessage());
         }
     }
 
@@ -301,12 +321,16 @@ public class DynamicTaskScheduler {
      */
     private Integer planResume(WarmTaskEntity task, LocalDateTime now) {
         Integer duration = task.getDurationSeconds();
+        LocalDateTime stopRequested = task.getStopRequestedAt();
 
-        // 长期任务没有"窗口"概念：只看最近一次执行是不是被中断的。
-        // 人工停止会留下 STOPPED，正常不会被补跑；崩溃留下的是 FAILED，需要接着跑。
+        // 长期任务（-1）没有"窗口"概念：跑起来过、且之后没有被人工叫停，就应该一直在跑。
         if (duration == null || duration <= 0) {
             TaskExecutionEntity last = warmTaskService.latestExecution(task.getId());
-            return (last != null && "FAILED".equals(last.getStatus())) ? -1 : null;
+            if (last == null) return null;                        // 从没跑过，等 cron 首次触发
+            // 停止请求发生在最近一次启动之后 → 是人工叫停的，不补跑；
+            // 早于最近一次启动 → 说明停完又被重新拉起过，那次的意图已经作废
+            if (stopRequested != null && !stopRequested.isBefore(last.getStartTime())) return null;
+            return -1;
         }
 
         LocalDateTime windowStart = windowStartAt(task.getCronExpr(), now, duration);
@@ -315,8 +339,10 @@ public class DynamicTaskScheduler {
         long remaining = Duration.between(now, windowStart.plusSeconds(duration)).getSeconds();
         if (remaining < MIN_RESUME_SECONDS) return null;          // 只剩个尾巴，补跑没意义
 
-        // 本窗口内已经跑完或被人工停过 → 不再补跑
-        if (warmTaskService.hasSettledExecutionSince(task.getId(), windowStart)) return null;
+        // 本窗口内被人工叫停过 → 尊重人工意图
+        if (stopRequested != null && !stopRequested.isBefore(windowStart)) return null;
+        // 本窗口内已经正常跑完 → 不重复跑
+        if (warmTaskService.hasSuccessSince(task.getId(), windowStart)) return null;
 
         return (int) remaining;
     }

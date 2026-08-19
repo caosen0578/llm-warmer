@@ -55,8 +55,20 @@ public interface WarmTaskService {
     TaskExecutionEntity latestExecution(Long taskId);
 
     /**
-     * 该任务在 {@code since} 之后是否已有"落定"的执行记录（SUCCESS=正常跑完 / STOPPED=人工停止）。
-     * 恢复补跑用它判断当前窗口是否已经跑过或被人工叫停，避免推翻人工干预。
+     * 该任务在 {@code since} 之后是否已经正常跑完过（SUCCESS）。
+     * 恢复补跑用它避免在同一个窗口里重复跑。
+     *
+     * <p>注意这里<b>只看 SUCCESS</b>：人工叫停由 {@code stop_requested_at} 单独表达，
+     * 不再从执行终态推断——硬杀 / OOM / 驱逐根本不会留下终态。
      */
-    boolean hasSettledExecutionSince(Long taskId, LocalDateTime since);
+    boolean hasSuccessSince(Long taskId, LocalDateTime since);
+
+    /** 记录人工停止请求（同时作为跨节点停止信号） */
+    void requestStop(Long id);
+
+    /** 清除人工停止请求：任务被重新启动时调用，启动本身代表"要跑"的新意图 */
+    void clearStopRequest(Long id);
+
+    /** 清空指向失联节点的 assigned_node，返回清理条数（节点健康检查的一部分） */
+    int clearAssignmentsNotIn(java.util.Collection<String> aliveNodes);
 }

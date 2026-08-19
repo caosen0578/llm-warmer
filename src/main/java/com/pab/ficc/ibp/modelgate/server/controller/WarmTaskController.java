@@ -97,10 +97,21 @@ public class WarmTaskController {
         return Result.success(null);
     }
 
-    /** 手动停止运行中的任务 */
+    /**
+     * 手动停止运行中的任务。
+     *
+     * <p>先把停止意图落库（{@code stop_requested_at}），再尝试在本节点停止：
+     * <ul>
+     *   <li>任务跑在本节点 → 立即停止；</li>
+     *   <li>任务跑在其他节点 → 那个节点会在下一次心跳（≤30s）时发现该标记并停止，
+     *       不会出现"点了没反应"；</li>
+     *   <li>恢复扫描也据此判定"这是人工叫停的"，本窗口内不再补跑。</li>
+     * </ul>
+     */
     @Operation(summary ="手动停止运行中的任务")
     @PostMapping(UrlConstant.Task.STOP)
     public Result<Void> stop(@RequestParam(name = "id") Long id) {
+        taskService.requestStop(id);
         executionEngine.stop(id);
         return Result.success(null);
     }

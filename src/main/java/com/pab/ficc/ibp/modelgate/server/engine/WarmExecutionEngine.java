@@ -20,6 +20,7 @@ import org.springframework.stereotype.Component;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.*;
@@ -167,6 +168,9 @@ public class WarmExecutionEngine {
         TaskExecutionEntity execution = buildExecution(task.getId());
         executionMapper.insert(execution);
         warmTaskService.updateStatus(task.getId(), "RUNNING");
+        // 启动本身就是"要跑"的新意图，作废掉之前的人工停止请求，否则下一轮恢复扫描会把它当成
+        // "已被人工叫停"而拒绝补跑
+        warmTaskService.clearStopRequest(task.getId());
 
         // -----------------------------------------------------------------------
         // 统计计数器：全部使用 AtomicLong，无锁高性能，多个 worker 线程并发累加
@@ -253,10 +257,26 @@ public class WarmExecutionEngine {
     }
 
     /**
-     * 手动停止运行中的任务。
-     * 设置 stopped 标志位（速率调度器检测到后停止提交），然后调用 finishExecution 收尾。
+     * 手动停止运行中的任务（人工意图）。收口状态为 {@code STOPPED}，
+     * 恢复补跑会据此判定"这是人工叫停的，本窗口内不要再拉起来"。
      */
     public void stop(Long taskId) {
+        stopInternal(taskId, "STOPPED");
+    }
+
+    /**
+     * 因进程停机而中断任务（非人工意图）。收口状态为 {@code INTERRUPTED}。
+     *
+     * <p><b>必须与 {@link #stop} 区分开</b>：两者都是"任务不跑了"，但语义完全相反——
+     * 人工停止要被尊重（本窗口不再补跑），停机中断则必须能被恢复扫描重新拉起来。
+     * 早期实现里优雅停机也写 {@code STOPPED}，导致<b>每次正常重启/滚动发布</b>都会被恢复逻辑
+     * 误判成"用户主动停的"而拒绝补跑，任务在整个窗口内再也起不来——这正是 K8s 滚动发布的常态路径。
+     */
+    private void interrupt(Long taskId) {
+        stopInternal(taskId, "INTERRUPTED");
+    }
+
+    private void stopInternal(Long taskId, String finalStatus) {
         RunningExecution running = runningMap.get(taskId);
         if (running == null) {
             // 本节点内存里没有它。可能是①跑在别的节点上（由那个节点的 stop 处理，这里不越权），
@@ -274,7 +294,7 @@ public class WarmExecutionEngine {
         // 先标记停止，防止 rateScheduler 在 finishExecution 执行期间继续提交任务
         running.stopped().set(true);
         finishExecution(taskId, running.executionId(),
-                "STOPPED", running.totalRequests(), running.successCount(),
+                finalStatus, running.totalRequests(), running.successCount(),
                 running.failCount(), running.totalTokens());
     }
 
@@ -438,6 +458,33 @@ public class WarmExecutionEngine {
                 log.warn("[Engine] execution={} heartbeat failed: {}", running.executionId(), e.getMessage());
             }
         }
+        enforceStopRequests();
+    }
+
+    /**
+     * 执行跨节点停止：停止请求由接到 HTTP 请求的那个节点写在任务表上，
+     * 真正在跑这个任务的节点（可能是另一个 Pod）在心跳时发现并停止。
+     *
+     * <p>没有这一步的话，用户在 A 节点点「停止」、任务却跑在 B 节点上时，按钮是完全不生效的。
+     */
+    private void enforceStopRequests() {
+        for (Long taskId : new ArrayList<>(runningMap.keySet())) {
+            try {
+                RunningExecution running = runningMap.get(taskId);
+                if (running == null) continue;
+                WarmTaskEntity task = warmTaskService.getEntityById(taskId);
+                if (task == null || task.getStopRequestedAt() == null) continue;
+                long requestedMs = task.getStopRequestedAt()
+                        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+                // 只响应"本次执行启动之后"发出的停止请求，避免被历史遗留的旧请求误停
+                if (requestedMs >= running.startTimeMs()) {
+                    log.info("[Engine] task={} stop requested (possibly from another node), stopping here", taskId);
+                    stop(taskId);
+                }
+            } catch (Exception e) {
+                log.warn("[Engine] task={} enforce stop request failed: {}", taskId, e.getMessage());
+            }
+        }
     }
 
     /**
@@ -567,9 +614,10 @@ public class WarmExecutionEngine {
     @PreDestroy
     public void onShutdown() {
         if (runningMap.isEmpty()) return;
-        log.info("[Engine] shutdown — stopping {} running task(s)", runningMap.size());
+        log.info("[Engine] shutdown — interrupting {} running task(s)", runningMap.size());
+        // 用 interrupt 而非 stop：这是进程要走了，不是人工叫停，重启后必须能被恢复扫描接着拉起来
         new ArrayList<>(runningMap.keySet()).forEach(taskId -> {
-            if (runningMap.containsKey(taskId)) stop(taskId);
+            if (runningMap.containsKey(taskId)) interrupt(taskId);
         });
     }
 

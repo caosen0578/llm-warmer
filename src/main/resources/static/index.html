@@ -281,6 +281,16 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
           <div class="stat-sub">参与自动调度</div>
         </div>
       </div>
+
+      <!-- 调度节点健康状态：容器重建后 IP 全变，需要能一眼看出当前哪些节点真的在线 -->
+      <div class="card" style="margin-bottom:14px;padding:12px 16px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span style="font-size:13px;font-weight:600;color:#1e1b4b">🖧 调度节点</span>
+          <span id="nodesBox" style="display:flex;gap:8px;flex-wrap:wrap"></span>
+          <span style="margin-left:auto;font-size:11px;color:#94a3b8">每 5s 心跳，超 15s 无心跳判定失联</span>
+        </div>
+      </div>
+
       <div class="toolbar">
         <div class="toolbar-left">
           <span style="font-size:14px;font-weight:600;color:#1e1b4b">共 <span id="taskCount">0</span> 个任务</span>
@@ -723,6 +733,7 @@ async function loadAll() {
     renderTasks(allTasks);
     updateTaskStats(allTasks);
     populateTaskFilter(allTasks);
+    loadNodes();          // 节点健康状态与任务列表一起刷新
     setStatus(true);
     document.getElementById('syncTime').textContent = '刷新于 ' + new Date().toLocaleTimeString();
   } catch(e) {
@@ -857,6 +868,27 @@ function populateTaskFilter(list) {
   sel.innerHTML = '<option value="">全部任务</option>' + list.map(t=>`<option value="${t.id}" ${cur==t.id?'selected':''}>${esc(t.name)}</option>`).join('');
 }
 
+// ===== 调度节点健康状态 =====
+async function loadNodes() {
+  const box = document.getElementById('nodesBox');
+  if (!box) return;
+  try {
+    const nodes = await api('GET', '/api/nodes/list') || [];
+    if (!nodes.length) {
+      box.innerHTML = `<span class="tag tag-gray">无节点注册（本节点调度未启用或 Redis 不可达）</span>`;
+      return;
+    }
+    box.innerHTML = nodes.map(n => {
+      const cls = n.healthy ? 'tag-green' : 'tag-red';
+      const label = n.healthy ? '健康' : '失联';
+      return `<span class="tag ${cls}" title="最近心跳 ${n.lastHeartbeatSecondsAgo}s 前，承载 ${n.assignedTaskCount} 个任务">
+        ${esc(n.ip)}${n.self ? '（本机）' : ''} · ${label} · ${n.assignedTaskCount} 任务</span>`;
+    }).join('');
+  } catch (e) {
+    box.innerHTML = `<span class="tag tag-gray">节点状态获取失败</span>`;
+  }
+}
+
 function renderTasks(list) {
   document.getElementById('taskCount').textContent = list.length;
   const tbody = document.getElementById('tasksTbody');
@@ -918,18 +950,16 @@ function openTaskModal(task) {
   document.getElementById('tkRequestBody').value = task ? (task.requestBody||'') : '';
   document.getElementById('taskModalTitle').textContent = task ? '编辑预热任务' : '新增预热任务';
 
-  // cron
-  setCronMode('point');
-  document.getElementById('tkCronExpr').value = task ? task.cronExpr : '';
-  document.querySelectorAll('.cron-preset').forEach(el=>el.classList.remove('sel'));
-
-  // duration
+  // duration（先设时长，restoreCronUi 判定窗口模式时要用到它反推结束时间）
   if (task && task.durationSeconds === -1) {
     setDurMode('forever');
   } else {
     setDurMode('fixed');
     document.getElementById('tkDurationSeconds').value = task ? task.durationSeconds : 28800;
   }
+
+  // cron：编辑时把之前选的时间范围还原出来，而不是只丢一条裸表达式给用户看
+  restoreCronUi(task);
 
   // endpoint select
   const sel = document.getElementById('tkEndpointId');
@@ -1073,10 +1103,11 @@ function renderExecutions(list) {
   const tbody = document.getElementById('executionsTbody');
   if (!filtered.length) { tbody.innerHTML='<tr class="empty-row"><td colspan="10">暂无数据</td></tr>'; return; }
   const stag = s => ({
-    RUNNING: `<span class="tag tag-blue"><span class="pulse" style="margin-right:4px"></span>运行中</span>`,
-    SUCCESS: `<span class="tag tag-green">成功</span>`,
-    STOPPED: `<span class="tag tag-yellow">已停止</span>`,
-    FAILED:  `<span class="tag tag-red">失败</span>`,
+    RUNNING:     `<span class="tag tag-blue"><span class="pulse" style="margin-right:4px"></span>运行中</span>`,
+    SUCCESS:     `<span class="tag tag-green">成功</span>`,
+    STOPPED:     `<span class="tag tag-yellow">人工停止</span>`,
+    INTERRUPTED: `<span class="tag tag-orange" title="进程停机导致中断，恢复扫描会重新拉起">停机中断</span>`,
+    FAILED:      `<span class="tag tag-red">失败</span>`,
   }[s] || `<span class="tag tag-gray">${s}</span>`);
   tbody.innerHTML = filtered.map(e => {
     const rate = e.totalRequests>0 ? (e.successCount/e.totalRequests*100).toFixed(1)+'%' : '-';
@@ -1096,6 +1127,38 @@ function renderExecutions(list) {
 }
 
 // ===== Cron helpers =====
+// 「时间窗口」模式生成的 cron 形如 0 {分} {时} ? * {*|MON-FRI|SAT,SUN}
+const WINDOW_CRON_RE = /^0\s+(\d{1,2})\s+(\d{1,2})\s+\?\s+\*\s+(\*|MON-FRI|SAT,SUN)$/i;
+const pad2 = n => String(n).padStart(2, '0');
+
+/**
+ * 编辑任务时还原 cron 的编辑态。
+ * 若表达式是「时间窗口」模式生成的、且是固定时长任务，就把起止时间和频率反推回窗口面板，
+ * 让用户看到当初选的时间范围；否则退回「定时触发」模式（长期运行任务没有结束时间，
+ * 谈不上窗口，此时靠下方的执行时间预览来表达含义）。
+ */
+function restoreCronUi(task) {
+  const expr = task ? (task.cronExpr || '') : '';
+  document.getElementById('tkCronExpr').value = expr;
+  document.querySelectorAll('.cron-preset').forEach(el => el.classList.remove('sel'));
+
+  const m = expr.trim().match(WINDOW_CRON_RE);
+  const dur = task ? task.durationSeconds : null;
+  if (m && dur && dur > 0) {
+    const sm = +m[1], sh = +m[2];
+    const endTotal = sh * 60 + sm + Math.round(dur / 60);
+    document.getElementById('tkWindowStart').value = `${pad2(sh)}:${pad2(sm)}`;
+    document.getElementById('tkWindowEnd').value   = `${pad2(Math.floor(endTotal / 60) % 24)}:${pad2(endTotal % 60)}`;
+    document.getElementById('tkWindowFreq').value  =
+      { '*': 'daily', 'MON-FRI': 'weekday', 'SAT,SUN': 'weekend' }[m[3].toUpperCase()] || 'daily';
+    // setCronMode('window') 内部会 calcWindowCron() 重算一遍；因为上面的值就是从 cron+时长反推的，
+    // 重算结果与原值一致，不会把用户已保存的配置改掉
+    setCronMode('window');
+    return;
+  }
+  setCronMode('point');
+}
+
 function setCronMode(mode) {
   const isPoint = mode === 'point';
   document.getElementById('cronTab1').classList.toggle('active', isPoint);

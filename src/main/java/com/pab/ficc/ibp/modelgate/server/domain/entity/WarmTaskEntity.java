@@ -6,6 +6,8 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
+import java.time.LocalDateTime;
+
 @Data
 @EqualsAndHashCode(callSuper = true)
 @TableName("llmw_warm_task")
@@ -44,4 +46,16 @@ public class WarmTaskEntity extends BaseEntity {
 
     /** 粘性绑定的节点 IP，null 表示待分配（首次触发或手动重置后由调度器重新分配） */
     private String assignedNode;
+
+    /**
+     * 人工停止请求时间，null 表示没有人工叫停。两个用途：
+     * <ol>
+     *   <li><b>恢复判据</b>：恢复补跑只看"有没有人工叫停"，不看上次执行是怎么结束的
+     *       （硬杀 / OOM / 驱逐根本不会留下任何终态，靠终态判断本身就不成立）；</li>
+     *   <li><b>跨节点停止信号</b>：停止请求写在任务表上，真正在跑的那个节点会在心跳时发现并停止，
+     *       解决"在 A 节点点停止、任务却跑在 B 节点上时按钮不生效"的问题。</li>
+     * </ol>
+     * 任务被重新启动（手动触发或恢复补跑）时清空——启动本身就代表"要跑"的新意图。
+     */
+    private LocalDateTime stopRequestedAt;
 }

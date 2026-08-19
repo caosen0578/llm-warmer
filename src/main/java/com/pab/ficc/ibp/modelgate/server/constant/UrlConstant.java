@@ -41,6 +41,12 @@ public interface UrlConstant {
         String LIST   = "/list";
     }
 
+    /** 调度节点健康状态 /api/nodes */
+    interface Node {
+        String BASE = "/api/nodes";
+        String LIST = "/list";
+    }
+
     /** 执行历史 /api/executions */
     interface Execution {
         String BASE = "/api/executions";

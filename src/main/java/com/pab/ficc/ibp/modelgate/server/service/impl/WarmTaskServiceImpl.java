@@ -18,6 +18,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -197,11 +198,37 @@ public class WarmTaskServiceImpl implements WarmTaskService {
     }
 
     @Override
-    public boolean hasSettledExecutionSince(Long taskId, LocalDateTime since) {
+    public boolean hasSuccessSince(Long taskId, LocalDateTime since) {
         return executionMapper.selectCount(new LambdaQueryWrapper<TaskExecutionEntity>()
                 .eq(TaskExecutionEntity::getTaskId, taskId)
                 .ge(TaskExecutionEntity::getStartTime, since)
-                .in(TaskExecutionEntity::getStatus, "SUCCESS", "STOPPED")) > 0;
+                .eq(TaskExecutionEntity::getStatus, "SUCCESS")) > 0;
+    }
+
+    @Override
+    public void requestStop(Long id) {
+        taskMapper.update(null, new LambdaUpdateWrapper<WarmTaskEntity>()
+                .eq(WarmTaskEntity::getId, id)
+                .set(WarmTaskEntity::getStopRequestedAt, LocalDateTime.now())
+                .set(WarmTaskEntity::getUpdateTime, LocalDateTime.now()));
+    }
+
+    @Override
+    public void clearStopRequest(Long id) {
+        taskMapper.update(null, new LambdaUpdateWrapper<WarmTaskEntity>()
+                .eq(WarmTaskEntity::getId, id)
+                .set(WarmTaskEntity::getStopRequestedAt, null)
+                .set(WarmTaskEntity::getUpdateTime, LocalDateTime.now()));
+    }
+
+    @Override
+    public int clearAssignmentsNotIn(Collection<String> aliveNodes) {
+        if (aliveNodes == null || aliveNodes.isEmpty()) return 0;   // 拿不到存活列表时宁可不动
+        return taskMapper.update(null, new LambdaUpdateWrapper<WarmTaskEntity>()
+                .isNotNull(WarmTaskEntity::getAssignedNode)
+                .notIn(WarmTaskEntity::getAssignedNode, aliveNodes)
+                .set(WarmTaskEntity::getAssignedNode, null)
+                .set(WarmTaskEntity::getUpdateTime, LocalDateTime.now()));
     }
 
     @Override

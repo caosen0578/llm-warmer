@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS llmw_warm_task (
     enabled          TINYINT(1)   NOT NULL DEFAULT 1   COMMENT '0=禁用 1=启用',
     status           VARCHAR(20)  NOT NULL DEFAULT 'IDLE' COMMENT 'IDLE/RUNNING/STOPPED',
     assigned_node    VARCHAR(64)           DEFAULT NULL COMMENT '粘性绑定的节点IP，为空表示待分配（首次触发或手动重置后由调度器按负载最小原则重新分配）',
+    -- 恢复补跑只看这一列判断"是不是人工叫停的"，不看上次执行的终态：硬杀/OOM/驱逐根本不会留下
+    -- 任何终态，靠终态判断本身就不成立。同时兼作跨节点停止信号（见 WarmTaskEntity 注释）
+    stop_requested_at DATETIME             DEFAULT NULL COMMENT '人工停止请求时间；兼作跨节点停止信号，任务重新启动时清空',
     creater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
     create_time      DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '修改人',
@@ -53,7 +56,9 @@ CREATE TABLE IF NOT EXISTS llmw_task_execution (
     success_count  BIGINT      NOT NULL DEFAULT 0 COMMENT '成功次数',
     fail_count     BIGINT      NOT NULL DEFAULT 0 COMMENT '失败次数',
     total_tokens   BIGINT      NOT NULL DEFAULT 0 COMMENT '累计 token 产出量',
-    status         VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/STOPPED/FAILED',
+    -- STOPPED 与 INTERRUPTED 必须区分：前者是人工点停止（恢复扫描要尊重，本窗口不再补跑），
+    -- 后者是进程优雅停机导致的中断（重启/K8s 滚动发布走这条，必须能被恢复扫描重新拉起来）
+    status         VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/STOPPED(人工停止)/INTERRUPTED(停机中断)/FAILED',
     error_msg      VARCHAR(500)         COMMENT '异常信息',
     node_ip        VARCHAR(64)          COMMENT '实际执行本次任务的节点IP（仅展示用，不参与判活）',
     creater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',

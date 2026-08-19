@@ -37,14 +37,21 @@ datasource:
     username: root
     password: no1knowS
 
-# ===== Redis（jedis 直连）=====
-# 所有环境统一走 RedisConfig 的 jedis CacheProvider，差异只在下面三个值；
-# 多环境差异通过 profile 覆盖 redis.local.* 即可。
+# ===== Redis（jedis 直连，见 RedisConfig）=====
 redis:
   local:
     host: 127.0.0.1
     port: 6379
-    password:
+    password: admin123456
+    # Jedis 连接池参数，生产环境按需直接改这几行（2026-08-18 压测优化后 externalize）。
+    # 当前值是压测后评估的生产值，见 11-变更记录.md §22.4；Java 侧默认值与此处一致。
+    pool:
+      max-total: 100
+      max-idle: 32
+      min-idle: 10
+      max-wait-millis: 3000
+      time-between-eviction-runs-millis: 60000
+      min-evictable-idle-time-millis: 300000
 
 # ===== MyBatis Plus =====
 mybatis-plus:

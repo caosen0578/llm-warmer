@@ -112,6 +112,26 @@ public class NodeRegistry {
     }
 
     /**
+     * 全部注册在案的节点及其最近心跳时间戳（含已失联的），供健康检查页面展示。
+     * 与 {@link #aliveNodes()} 的区别：这里不过滤，调用方自行按 {@link #aliveWindowMs()} 判断健康与否。
+     */
+    public Map<String, Long> registrySnapshot() {
+        try {
+            String raw = cacheProvider.get(REGISTRY_KEY);
+            if (raw == null || raw.isBlank()) return Map.of();
+            return objectMapper.readValue(raw, new TypeReference<Map<String, Long>>() {});
+        } catch (Exception e) {
+            log.warn("[NodeRegistry] read registry failed: {}", e.getMessage());
+            return Map.of();
+        }
+    }
+
+    /** 存活判定窗口（毫秒），供展示层标注"健康 / 失联" */
+    public static long aliveWindowMs() {
+        return ALIVE_WINDOW_MS;
+    }
+
+    /**
      * 探测本机 IP，全程在程序内完成，不依赖 K8s Downward API 之类的环境变量注入，
      * 部署侧零配置。
      *
