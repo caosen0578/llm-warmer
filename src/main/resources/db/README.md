@@ -17,6 +17,8 @@
 
 - 新环境：只跑 `schema.sql`
 - 存量环境：按日期顺序跑 `upgrade/` 下尚未执行过的脚本
+- `upgrade_20260823_task_schedule_and_single_running.sql` 执行前必须停止所有服务实例；它会将存量
+  RUNNING 收口为 INTERRUPTED，服务重启后由恢复扫描重新编排并补跑。
 
 ## 增量脚本清单
 
@@ -24,6 +26,7 @@
 |---|---|---|---|
 | `upgrade_20260817_node_assignment.sql` | 2026-08-17 | `llmw_warm_task.assigned_node`、`llmw_task_execution.node_ip` | b9fa952 |
 | `upgrade_20260818_stop_request.sql` | 2026-08-18 | `llmw_warm_task.stop_requested_at` | 278a5de |
+| `upgrade_20260823_task_schedule_and_single_running.sql` | 2026-08-23 | 保存 Cron 编辑态；清理重复 RUNNING；增加单任务唯一 RUNNING 约束 | 本轮提交 |
 
 ## 幂等性
 
@@ -38,3 +41,7 @@ MySQL 8.0 不支持 `ADD COLUMN IF NOT EXISTS`，脚本里都是裸 `ALTER`。�
 - **`llmw_task_execution.node_ip` 只用于展示**，不参与判活；判活一律走心跳。
 - **`llmw_warm_task.stop_requested_at` 是恢复补跑的唯一人工干预依据**，
   执行终态（SUCCESS/STOPPED/INTERRUPTED/FAILED）只用于展示。
+- **`llmw_warm_task.schedule_mode/window_*` 只保存前端 Cron 编辑器状态**，实际调度仍以
+  `cron_expr + duration_seconds` 为准。不能删除后再靠 Cron 反推，否则编辑窗口会丢失用户原始选择。
+- **`llmw_task_execution.running_task_id` 是生成列**，仅在 `status='RUNNING'` 时等于 `task_id`；
+  唯一索引 `uk_one_running_per_task` 从数据库层保证同一任务最多一条运行中记录。

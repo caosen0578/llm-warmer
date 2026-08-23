@@ -33,6 +33,8 @@
 | 字段 | 说明 |
 |---|---|
 | `cron_expr` | Cron 表达式，支持前端时间窗口模式自动生成 |
+| `schedule_mode` | Cron 编辑器模式：POINT / WINDOW，用于再次编辑时精确回显 |
+| `window_start/window_end/window_freq` | 时间窗口编辑器原始值；仅 WINDOW 模式使用 |
 | `tps` | 每秒请求数（所有线程合计），由调度器控制速率 |
 | `thread_count` | 并发线程数（最大同时在途请求数），独立控制并发 |
 | `duration_seconds` | 持续时长（秒）；**-1 表示长期运行，手动停止** |
@@ -48,10 +50,12 @@
 **Cron 时间窗口模式（前端辅助生成）：**
 - 用户选择开始/结束时间，自动生成 `0 {mm} {HH} ? * MON-FRI` 格式
 - 跨天处理：`endTotal <= startTotal` 时 `durationSeconds += 1440 * 60`
+- 保存时同时持久化编辑器模式、时间范围和周期；再次编辑先查详情接口，再按这些原值恢复。
+  `cron_expr + duration_seconds` 可能对应多种编辑选择，不能作为无损反推依据。
 
 ### 2.3 执行历史（llmw_task_execution）
 
-每次任务执行写入一条记录，字段：`total_requests`、`success_count`、`fail_count`、`total_tokens`、`status`（RUNNING / SUCCESS / STOPPED / FAILED）。
+每次任务执行写入一条记录，字段：`total_requests`、`success_count`、`fail_count`、`total_tokens`、`status`（RUNNING / SUCCESS / STOPPED / INTERRUPTED / FAILED）。生成列 `running_task_id` 配合唯一索引保证同一 `task_id` 最多存在一条 RUNNING 记录。
 
 ### 2.4 测试请求
 
@@ -63,7 +67,8 @@
 ### 2.5 实时监控（Live Stats）
 
 - 接口：`GET /api/tasks/live-stats?id={taskId}`
-- 数据来自内存（`AtomicLong` 计数器），零 DB 开销
+- 执行节点从内存 `AtomicLong` 取快照并每秒写入短 TTL Redis；接口落到执行 Pod 时直接读内存，
+  落到其他 Pod 时读 Redis，因此 K8s Service 负载均衡不会再返回 `running=false` 和全 0
 - 返回：总请求数、成功/失败数、成功率、当前 TPS、累计 tokens、已运行时长
 - 最近 50 条调用明细（时间、延迟、tokens、错误信息），`ArrayDeque` 环形缓冲，最新在前
 - 前端每秒轮询，任务停止后自动停止轮询
@@ -147,16 +152,14 @@
 | 项 | 实现 | 配置位置 |
 |---|---|---|
 | 数据源 | `ServiceConfiguration` 用 `DriverManagerDataSource` 直连（非连接池，每次取新连接） | `application.yml` 的 `datasource.local.url/username/password` |
-| Redis | `RedisConfig` 内部类 `JedisCacheProvider`，`JedisPool` 直连（maxTotal=16） | `application.yml` 的 `redis.local.host/port/password` |
+| Redis | `RedisConfig` 内部类 `JedisCacheProvider`，`JedisPool` 直连（连接池参数可配置） | `application.yml` 的 `redis.local.*` |
 
 **多环境差异**：不再靠 `--spring.profiles.active=xxx` 切换整套 Bean 装配，而是让**部署环境的 profile 覆盖 `datasource.local.*` / `redis.local.*` 这几个值**（Spring 标准的 profile 属性覆盖机制，`application-{profile}.yml` 只需覆盖这几行，无需重复整份配置）。
 
 > 已删除的旧方案痕迹：`ServiceConfiguration` 不再有 `@Profile("local"/"!local")` 双 Bean；`VenusDataSourceBean` 全部引用已清除；`LocalStubConfig`（CacheProvider 动态代理占位）、`application-local.yml` 均已删除——现在只有一份 `application.yml`，本地和部署环境共用同一套装配逻辑。
 >
-> **合并内网时明确结论（无需再判断）**：内网走的是 Venus / 内网 Redis SDK，且这些配置类内网侧**已经现成实现**。
-> 合并方式是把本项目的**业务代码**（controller/service/entity/mapper/engine/scheduler 等）拷贝进内网工程，
-> **`ServiceConfiguration` / `RedisConfig` / 本地 `CacheProvider` 接口这三个本地专用配置类不带过去**，
-> 直接用内网已有的 Venus 数据源装配与 Redis SDK 装配即可，无需恢复本项目的 Profile 分流方案。
+> 部署到内网和 K8s 时仍使用本项目的 `ServiceConfiguration` / `RedisConfig` 标准直连实现，
+> 只通过部署配置覆盖连接地址和凭据；不切回 Venus 或内网 Redis 集群 SDK。
 
 **`-parameters` 双重防护**：除 `pom.xml` 的 `maven-compiler-plugin` 显式声明 `<parameters>true</parameters>` + `-parameters` 编译参数外，所有 `@RequestParam` 均额外显式写了参数名（如 `@RequestParam("id")`），双重防止内网编译未带该参数时的 `IllegalArgumentException: Name for argument ... not specified`。
 
@@ -303,7 +306,7 @@ warm:
      `POST /api/tasks/reset-node?id=`（单个）或 `POST /api/tasks/reset-all-nodes`（全部，用于节点扩缩容后
      整体重新洗牌）清空 `assigned_node` 后，下次触发才会重新分配（重置不影响当前正在运行的执行，
      仅影响下一轮触发）。
-2. **执行互斥层（原有机制，不变，作为最终正确性保障）**：即便分配逻辑出现极端竞态（例如两个节点在同一
+2. **执行互斥层（作为最终正确性保障）**：即便分配逻辑出现极端竞态（例如两个节点在同一
    cron 周期都误以为自己是绑定节点），下面这一层 SETNX 锁仍能保证同一时刻只有一个节点真正执行：
    - 每个 Pod 启动时生成 UUID（`DynamicTaskScheduler.NODE_ID`，与上面的分配用 IP 是两个独立概念），
      仅用作锁归属校验，不依赖 IP，重启后自然变更。
@@ -329,7 +332,9 @@ if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) 
 if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end
 ```
 
-**手动 trigger 接口**：绕过分配和锁直接在收到 HTTP 请求的节点执行，用于调试，不影响正常调度逻辑。
+**所有启动入口共用一把锁**：Cron、恢复补跑和手动 trigger 都通过
+`SET NX EX warm:task:lock:{taskId}` 后才能进入执行引擎。引擎还按 taskId 做 JVM 内启动串行化，数据库的
+`uk_one_running_per_task` 是最终防线。三层共同避免手动触发、Cron 和恢复扫描重叠时产生多条 RUNNING。
 
 ### 5.2.2 恢复补跑扫描（保证"窗口内一定有人在跑"）
 
@@ -413,6 +418,11 @@ warm:task:lock:{taskId}    分布式执行锁（租约式）
 
 warm:nodes:registry        节点存活注册表（单 key，JSON: {ip: 最近心跳时间戳}）
                            TTL = 60s（滚动续期，全部节点失联时自然过期）
+
+warm:execution:stats:{executionId}
+                           运行统计 JSON 快照，TTL = 5s，由执行节点每秒刷新
+warm:task:stats-execution:{taskId}
+                           taskId 到当前 executionId 的指针，TTL = 5s
 ```
 
 Redis 连接由 `RedisConfig`（`JedisPool` 直连）管理，配置在 `application.yml` 的 `redis.local.host/port/password`（见 4.1.1）。
@@ -454,6 +464,10 @@ CREATE TABLE IF NOT EXISTS llmw_warm_task (
     name             VARCHAR(100) NOT NULL COMMENT '任务名称',
     endpoint_id      BIGINT       NOT NULL COMMENT '关联模型端点 ID',
     cron_expr        VARCHAR(100) NOT NULL COMMENT 'Cron 表达式',
+    schedule_mode    VARCHAR(10)  NOT NULL DEFAULT 'POINT' COMMENT 'Cron 编辑器模式：POINT/WINDOW',
+    window_start     TIME                  DEFAULT NULL COMMENT '窗口开始时间',
+    window_end       TIME                  DEFAULT NULL COMMENT '窗口结束时间',
+    window_freq      VARCHAR(20)           DEFAULT NULL COMMENT 'daily/weekday/weekend',
     tps              INT          NOT NULL DEFAULT 1   COMMENT '每秒总请求数',
     thread_count     INT          NOT NULL DEFAULT 1   COMMENT '并发线程数',
     duration_seconds INT          NOT NULL DEFAULT 3600 COMMENT '持续时长（秒），-1=长期运行',
@@ -461,6 +475,7 @@ CREATE TABLE IF NOT EXISTS llmw_warm_task (
     enabled          TINYINT(1)   NOT NULL DEFAULT 1   COMMENT '0=禁用 1=启用',
     status           VARCHAR(20)  NOT NULL DEFAULT 'IDLE' COMMENT 'IDLE/RUNNING/STOPPED',
     assigned_node    VARCHAR(64)           DEFAULT NULL COMMENT '粘性绑定的节点IP，为空=待分配',
+    stop_requested_at DATETIME             DEFAULT NULL COMMENT '最近一次人工停止请求时间',
     -- 内部规范基础字段（见本节末尾 6.1）
     creater          VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
     create_time      DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -483,9 +498,11 @@ CREATE TABLE IF NOT EXISTS llmw_task_execution (
     success_count  BIGINT      NOT NULL DEFAULT 0 COMMENT '成功次数',
     fail_count     BIGINT      NOT NULL DEFAULT 0 COMMENT '失败次数',
     total_tokens   BIGINT      NOT NULL DEFAULT 0 COMMENT '累计 token 产出量',
-    status         VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/STOPPED/FAILED',
+    status         VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/STOPPED/INTERRUPTED/FAILED',
     error_msg      VARCHAR(500)         COMMENT '异常信息',
     node_ip        VARCHAR(64)          COMMENT '实际执行本次任务的节点IP',
+    running_task_id BIGINT GENERATED ALWAYS AS
+        (CASE WHEN status = 'RUNNING' THEN task_id ELSE NULL END) STORED,
     -- 内部规范基础字段（见本节末尾 6.1）
     creater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
     create_time    DATETIME              DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -495,6 +512,7 @@ CREATE TABLE IF NOT EXISTS llmw_task_execution (
     creater_um     VARCHAR(100)          DEFAULT NULL COMMENT '创建人um',
     updater_um     VARCHAR(100)          DEFAULT NULL COMMENT '更新人um',
     PRIMARY KEY (id),
+    UNIQUE KEY uk_one_running_per_task (running_task_id),
     INDEX idx_task_id (task_id),
     INDEX idx_start_time (start_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -639,7 +657,8 @@ warm:
     enabled: ${WARM_SCHEDULER_ENABLED:false}
 ```
 
-本地 Redis / 数据源连接信息配置在 `application.yml`（`datasource.local.*` / `redis.local.*`，见 4.1.1）；**合并到 modelgate 时不带这部分配置**，直接使用 modelgate 内网侧已实现的 Venus 数据源与 Redis SDK 装配即可。
+Redis / 数据源连接信息统一配置在 `application.yml` 的 `datasource.local.*` / `redis.local.*`
+（见 4.1.1）；部署环境用配置覆盖真实地址和凭据，代码装配保持不变。
 
 ### 7.6 主类注解检查
 
@@ -658,8 +677,8 @@ public class ModelGateApplication { ... }
 - [ ] 检查 `llmw_model_endpoint` 是否需要补充 `http_method`、`request_headers` 字段
 
 **中间件**
-- [ ] 内网走 Venus / 内网 Redis SDK，两者内网侧已现成实现，**不带** `ServiceConfiguration` / `RedisConfig` /
-      本地 `CacheProvider` 接口这三个本地专用类过去，也不带 `datasource.local.*` / `redis.local.*` 配置
+- [ ] 内网与 K8s 继续使用标准 JDBC / Jedis 直连，覆盖 `datasource.local.*` / `redis.local.*` 配置
+- [ ] 所有跑批 Pod 指向同一个 Redis，保证锁、节点注册和实时统计快照跨节点可见
 
 **代码**
 - [ ] `SchedulerConfig` Bean 注册（`ThreadPoolTaskScheduler`）
@@ -693,7 +712,9 @@ public class ModelGateApplication { ... }
 
 ### 8.1 优雅停机
 
-`WarmExecutionEngine` 实现了 `@PreDestroy`：Pod 停机时会自动调用 `stop()` 终止所有运行中任务，将 `task_execution.status` 更新为 `STOPPED`，并释放 Redis 锁。
+`WarmExecutionEngine` 实现了 `@PreDestroy`：Pod 停机时会中断本节点所有运行中任务，将
+`task_execution.status` 更新为 `INTERRUPTED` 并释放 Redis 锁。`INTERRUPTED` 明确表示进程停机，
+不能与人工停止的 `STOPPED` 混为一谈。
 
 无需额外配置，确保 K8s `terminationGracePeriodSeconds` ≥ 30s 即可。
 
@@ -707,9 +728,9 @@ public class ModelGateApplication { ... }
 
 | 场景 | 执行记录 | 任务是否重新跑起来 |
 |---|---|---|
-| 正常停机（`@PreDestroy`） | `STOPPED` | 视为人工/受控停止，本窗口内**不**补跑 |
+| 正常停机（`@PreDestroy`） | `INTERRUPTED` | **会**在窗口内补跑；长期任务会重新启动 |
 | 人工点停止 | `STOPPED` | 本窗口内**不**补跑（尊重人工干预） |
-| 异常退出（`kill -9`、OOM、Pod 驱逐） | `FAILED`，`error_msg='服务重启，执行被中断'` | **会**在窗口内补跑，剩余时间 |
+| 异常退出（`kill -9`、OOM、Pod 驱逐） | 心跳过期后收口为 `FAILED` | **会**在窗口内补跑，剩余时间 |
 
 ### 8.1.1 状态收敛：执行记录自证存活（踩了三次坑后的最终方案）
 
@@ -726,8 +747,8 @@ public class ModelGateApplication { ... }
 | `node_ip` 是否还在心跳列表里 | 容器**原地重启** Pod IP 不变，旧记录看起来永远"存活" |
 | `node_ip` 是否等于本机 IP | Pod 重建后 **IP 会变**，旧记录带老 IP，新进程匹配不上 |
 
-还有三个这套思路根本覆盖不到的场景：手动触发不走 Redis 锁（锁判活不可用）、业务区节点不注册
-心跳（存活列表里没有它）、Redis 故障时存活列表降级成"只有我"（会误杀其他节点正在写的记录）。
+还有两个这套思路根本覆盖不到的场景：业务区节点不注册节点心跳（存活列表里没有它）、Redis 故障时
+存活列表降级成"只有我"（会误杀其他节点正在写的记录）。手动触发现已统一走 Redis 执行锁。
 
 **最终方案：判活与节点身份彻底解耦，由执行记录自己证明存活。**
 
@@ -771,7 +792,8 @@ public class ModelGateApplication { ... }
 
 `durationSeconds=-1` 的任务与固定时长任务用同一套 90s 租约锁（见 5.2）：运行期每 30s 续租，
 节点异常未触发 `@PreDestroy` 时最多 90s 后锁自动过期，恢复扫描随即接管——不再像早期实现那样
-要等 24h。长期任务没有窗口概念，恢复扫描只在"最近一次执行是 `FAILED`"时补跑。
+要等 24h。长期任务没有窗口概念：只要曾经启动过、仍启用且最近一次启动之后没有人工停止请求，
+恢复扫描就会在当前存活节点中重新编排并补跑，不依赖上一条执行记录的终态。
 
 ### 8.3 TPS 与线程数配置建议
 
@@ -787,17 +809,13 @@ public class ModelGateApplication { ... }
 
 已配置 `maxRequestsPerHost=512`，连接池 128 个连接。若单个模型端点 TPS 很高，可适当调大 `ConnectionPool` 第一个参数（最大空闲连接数）。
 
-### 8.5 CacheProvider 本地实现（合并内网时不带走，内网已有现成实现）
+### 8.5 CacheProvider 直连实现
 
-`src/main/java/com/pab/framework/redis/CacheProvider.java` 是**本地精简接口**（`com.pab.framework.redis` 包），仅声明本项目实际调用的 5 个方法：`get`/`setex`/`del`/`set`/`eval`。`RedisConfig` 内部类 `JedisCacheProvider` 是它的**真实可运行实现**（`JedisPool` 直连），不是占位桩——本地/测试环境会真正读写 Redis。这两个类**纯为本地开发服务**，内网侧的 `com.pab.framework:redis` 真实 SDK 已经实现好完整的 `CacheProvider`（含上百个方法）与 Redis 集群连接管理，无需本项目重复实现或做兼容处理。
+`src/main/java/com/pab/framework/redis/CacheProvider.java` 是本项目使用的精简接口，仅声明
+`get`/`setex`/`del`/`set`/`eval` 五个方法。`RedisConfig.JedisCacheProvider` 是所有环境统一使用的
+真实实现，通过 `JedisPool` 直连 Redis，并读取 `redis.local.pool.*` 连接池参数。
 
-**合并内网时（拷贝业务代码进内网工程）**：
-1. 不拷贝 `src/main/java/com/pab/framework/redis/CacheProvider.java`（本地接口定义）；
-2. 不拷贝 `RedisConfig.java`（本地 `JedisCacheProvider` 实现）；
-3. 业务代码（`DynamicTaskScheduler`/`WarmExecutionEngine` 等）中对 `CacheProvider` 的注入直接对接内网已有的真实 Bean；
-4. `pom.xml` 相关内容不带走，内网工程走自己的 `framework-bom` 依赖管理。
-
-**pom 中仍保留的 `redis:local-stub` 依赖**：与上面的 `CacheProvider` 无关，是为满足 `TdsqlMybatisPlusConfig` 中 `MybatisSQLInterceptor`（`com.pab.middleware.venuscommon.filter`）等**其他内网类**的本地编译，详见 `local-stub/README.md`。
+K8s 所有副本必须配置同一个 Redis 地址；连接池默认值与 `application.yml` 一致，可按压测结果覆盖。
 
 ---
 
@@ -806,4 +824,5 @@ public class ModelGateApplication { ... }
 - 风格：深靛蓝侧边栏（`#1e1b4b → #312e81`），主色 `#6366f1`，与 modelgate 一致
 - **直连后端**：页面初始化时 API Base 默认取 `location.origin`（同源），无模拟数据回退；服务不可达时顶部状态显示「未连接」并弹错误提示，列表置空
 - API tooltip：所有调用后端的按钮加 `data-api="METHOD /path"` 属性，hover 展示接口路径
-- 实时监控面板：1 秒轮询 `live-stats` 接口，任务停止后自动停止轮询，面板显示最近 50 条请求明细
+- 实时监控面板：1 秒轮询 `live-stats` 接口，运行快照通过 Redis 跨 Pod 共享；任务停止后自动停止轮询，
+  面板显示最近 50 条请求明细

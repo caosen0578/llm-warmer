@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS llmw_warm_task (
     name             VARCHAR(100) NOT NULL COMMENT '任务名称',
     endpoint_id      BIGINT       NOT NULL COMMENT '关联模型端点 ID',
     cron_expr        VARCHAR(100) NOT NULL COMMENT 'Cron 表达式（触发开始时间），如 0 0 22 * * ?',
+    schedule_mode    VARCHAR(10)  NOT NULL DEFAULT 'POINT' COMMENT 'Cron 编辑器模式：POINT/WINDOW',
+    window_start     TIME                  DEFAULT NULL COMMENT '时间窗口开始时间，仅 WINDOW 模式使用',
+    window_end       TIME                  DEFAULT NULL COMMENT '时间窗口结束时间，仅 WINDOW 模式使用',
+    window_freq      VARCHAR(20)           DEFAULT NULL COMMENT '时间窗口频率：daily/weekday/weekend',
     tps              INT          NOT NULL DEFAULT 1   COMMENT '每秒总请求数（所有线程合计）',
     thread_count     INT          NOT NULL DEFAULT 1   COMMENT '并发线程数（最大同时在途请求数）',
     duration_seconds INT          NOT NULL DEFAULT 3600 COMMENT '持续运行时长（秒），-1 表示长期运行直到手动停止',
@@ -61,6 +65,9 @@ CREATE TABLE IF NOT EXISTS llmw_task_execution (
     status         VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/STOPPED(人工停止)/INTERRUPTED(停机中断)/FAILED',
     error_msg      VARCHAR(500)         COMMENT '异常信息',
     node_ip        VARCHAR(64)          COMMENT '实际执行本次任务的节点IP（仅展示用，不参与判活）',
+    -- MySQL 唯一索引允许多个 NULL，但同一 task_id 在 status=RUNNING 时只能生成一个非 NULL 值，
+    -- 因此从数据库层彻底禁止同一任务同时存在多条 RUNNING；终态记录不受影响。
+    running_task_id BIGINT GENERATED ALWAYS AS (CASE WHEN status = 'RUNNING' THEN task_id ELSE NULL END) STORED COMMENT '运行中任务唯一约束辅助列',
     creater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人',
     create_time    DATETIME             DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updater        VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '修改人',
@@ -76,6 +83,7 @@ CREATE TABLE IF NOT EXISTS llmw_task_execution (
     creater_um     VARCHAR(100)         DEFAULT NULL COMMENT '创建人um',
     updater_um     VARCHAR(100)         DEFAULT NULL COMMENT '更新人um',
     PRIMARY KEY (id),
+    UNIQUE KEY uk_one_running_per_task (running_task_id),
     INDEX idx_task_id (task_id),
     INDEX idx_start_time (start_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='任务执行历史记录';

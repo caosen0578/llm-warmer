@@ -971,18 +971,26 @@ function openTaskModal(task) {
   previewCron();
 }
 
-function editTask(id) {
-  const t = allTasks.find(t=>t.id===id);
-  if (t) openTaskModal(t);
+async function editTask(id) {
+  try {
+    // 编辑必须重新查详情，不能使用任务列表里的缓存快照；否则别的节点/页面刚更新后会回显旧数据。
+    const task = await api('GET', `/api/tasks/detail?id=${id}`);
+    openTaskModal(task);
+  } catch(e) { toast('加载任务详情失败：' + e.message, 'error'); }
 }
 
 async function saveTask() {
   const id = document.getElementById('tkId').value;
   const forever = document.getElementById('durOptForever').classList.contains('active');
+  const windowMode = document.getElementById('cronTab2').classList.contains('active');
   const body = {
     name: document.getElementById('tkName').value.trim(),
     endpointId: +document.getElementById('tkEndpointId').value,
     cronExpr: document.getElementById('tkCronExpr').value.trim(),
+    scheduleMode: windowMode ? 'WINDOW' : 'POINT',
+    windowStart: windowMode ? document.getElementById('tkWindowStart').value : null,
+    windowEnd: windowMode ? document.getElementById('tkWindowEnd').value : null,
+    windowFreq: windowMode ? document.getElementById('tkWindowFreq').value : null,
     tps: +document.getElementById('tkTps').value,
     threadCount: +document.getElementById('tkThreadCount').value,
     durationSeconds: forever ? -1 : +document.getElementById('tkDurationSeconds').value,
@@ -1070,6 +1078,9 @@ async function pollRunningExecutions() {
     try {
       const d = await api('GET', `/api/tasks/live-stats?id=${e.taskId}`);
       if (!d.running) { anyFinished = true; return; }
+      // 同一任务若因历史并发 bug 留下多条 RUNNING，live-stats 只属于它声明的 executionId；
+      // 绝不能把同一份统计复制到所有重复行。发现不匹配就刷新列表，等待后端收口重复记录。
+      if (d.executionId && d.executionId != e.id) { anyFinished = true; return; }
       updateExecutionRow(e.id, d);
     } catch (err) { /* 保留上次数据，等下一轮 */ }
   }));
@@ -1142,6 +1153,23 @@ function restoreCronUi(task) {
   document.getElementById('tkCronExpr').value = expr;
   document.querySelectorAll('.cron-preset').forEach(el => el.classList.remove('sel'));
 
+  // 新数据以数据库保存的编辑器元数据为准：这是唯一能保证“再次编辑时与上次保存完全一致”的方式。
+  if (task && task.scheduleMode === 'WINDOW' && task.windowStart && task.windowEnd) {
+    document.getElementById('tkWindowStart').value = task.windowStart.slice(0, 5);
+    document.getElementById('tkWindowEnd').value = task.windowEnd.slice(0, 5);
+    document.getElementById('tkWindowFreq').value = task.windowFreq || 'daily';
+    document.getElementById('windowCronPreview').textContent = expr;
+    document.getElementById('windowDurPreview').textContent = fmtDur(task.durationSeconds);
+    setCronMode('window', false);
+    return;
+  }
+
+  if (task && task.scheduleMode === 'POINT') {
+    setCronMode('point', false);
+    return;
+  }
+
+  // 兼容升级前没有编辑器元数据的旧记录：能反推则尽量反推，无法反推时回到定时触发。
   const m = expr.trim().match(WINDOW_CRON_RE);
   const dur = task ? task.durationSeconds : null;
   if (m && dur && dur > 0) {
@@ -1153,19 +1181,19 @@ function restoreCronUi(task) {
       { '*': 'daily', 'MON-FRI': 'weekday', 'SAT,SUN': 'weekend' }[m[3].toUpperCase()] || 'daily';
     // setCronMode('window') 内部会 calcWindowCron() 重算一遍；因为上面的值就是从 cron+时长反推的，
     // 重算结果与原值一致，不会把用户已保存的配置改掉
-    setCronMode('window');
+    setCronMode('window', false);
     return;
   }
-  setCronMode('point');
+  setCronMode('point', false);
 }
 
-function setCronMode(mode) {
+function setCronMode(mode, recalc = true) {
   const isPoint = mode === 'point';
   document.getElementById('cronTab1').classList.toggle('active', isPoint);
   document.getElementById('cronTab2').classList.toggle('active', !isPoint);
   document.getElementById('cronPanelPoint').style.display = isPoint ? '' : 'none';
   document.getElementById('cronPanelWindow').style.display = isPoint ? 'none' : '';
-  if (!isPoint) calcWindowCron();
+  if (!isPoint && recalc) calcWindowCron();
 }
 
 function setCron(expr, el) {

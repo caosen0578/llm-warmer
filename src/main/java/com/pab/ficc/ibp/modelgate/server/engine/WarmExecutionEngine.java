@@ -2,6 +2,7 @@ package com.pab.ficc.ibp.modelgate.server.engine;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.ModelEndpointEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.TaskExecutionEntity;
 import com.pab.ficc.ibp.modelgate.server.domain.entity.WarmTaskEntity;
@@ -15,6 +16,7 @@ import com.pab.framework.redis.CacheProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PostConstruct;
@@ -55,9 +57,20 @@ public class WarmExecutionEngine {
     private final TaskExecutionMapper executionMapper;
     private final CacheProvider cacheProvider;
     private final NodeRegistry nodeRegistry;
+    private final ObjectMapper objectMapper;
 
     /** 内存中保留的最近调用明细条数，用于实时监控面板展示 */
     private static final int RECENT_CALL_LIMIT = 50;
+
+    /** 跨 Pod 实时统计快照：执行节点每秒刷新，任意 Pod 的 live-stats 接口都可读取。 */
+    private static final String LIVE_STATS_EXEC_PREFIX = "warm:execution:stats:";
+    private static final String LIVE_STATS_TASK_POINTER_PREFIX = "warm:task:stats-execution:";
+    private static final int LIVE_STATS_TTL_SEC = 5;
+    private static final int LIVE_STATS_PUBLISH_INTERVAL_SEC = 1;
+
+    /** 只删除仍指向本 executionId 的 task 指针，避免误删刚接管的新执行。 */
+    private static final String DELETE_STATS_POINTER_LUA =
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
     /**
      * 执行记录心跳间隔（秒）。运行中的节点每隔这么久把自己那几条 RUNNING 记录的
@@ -128,17 +141,12 @@ public class WarmExecutionEngine {
      */
     private final ConcurrentHashMap<Long, RunningExecution> runningMap = new ConcurrentHashMap<>();
 
+    /** 同一 JVM 内按 taskId 串行化“检查 → 建执行记录 → 放入 runningMap”的整个启动过程。 */
+    private final ConcurrentHashMap<Long, Object> startGuards = new ConcurrentHashMap<>();
+
     // =========================================================================
     // 公开接口
     // =========================================================================
-
-    /**
-     * 手动触发入口（来自 HTTP 接口）。
-     * 不经过分布式锁，直接在本节点运行，用于调试和临时触发。
-     */
-    public void execute(WarmTaskEntity task) {
-        execute(task, null, null);
-    }
 
     /**
      * 定时调度入口（来自 DynamicTaskScheduler）。
@@ -147,13 +155,20 @@ public class WarmExecutionEngine {
      * @param lockKey   Redis 分布式锁 key（如 warm:task:lock:1）
      * @param lockOwner 当前节点的 UUID，用于 Lua 原子释放
      */
-    public void execute(WarmTaskEntity task, String lockKey, String lockOwner) {
+    public boolean execute(WarmTaskEntity task, String lockKey, String lockOwner) {
+        Object guard = startGuards.computeIfAbsent(task.getId(), ignored -> new Object());
+        synchronized (guard) {
+            return executeGuarded(task, lockKey, lockOwner);
+        }
+    }
+
+    private boolean executeGuarded(WarmTaskEntity task, String lockKey, String lockOwner) {
         // 幂等检查：同一节点不重复运行同一任务
         if (runningMap.containsKey(task.getId())) {
             log.warn("[Engine] task={} already running on this node, skip", task.getId());
             // 本次竞争到了锁但任务已在跑，立即释放锁，让其他节点有机会接管
             if (lockKey != null) releaseLock(lockKey, lockOwner);
-            return;
+            return false;
         }
 
         // 校验端点可用性（被禁用的端点不执行）
@@ -161,12 +176,19 @@ public class WarmExecutionEngine {
         if (endpoint == null || endpoint.getEnabled() != 1) {
             log.warn("[Engine] task={} endpoint={} unavailable, skip", task.getId(), task.getEndpointId());
             if (lockKey != null) releaseLock(lockKey, lockOwner);
-            return;
+            return false;
         }
 
         // 写入执行历史记录，status=RUNNING
         TaskExecutionEntity execution = buildExecution(task.getId());
-        executionMapper.insert(execution);
+        try {
+            executionMapper.insert(execution);
+        } catch (DuplicateKeyException e) {
+            // 数据库唯一运行约束是最后一道防线：即便跨节点锁配置异常，也不能产生第二条 RUNNING。
+            log.warn("[Engine] task={} already has a RUNNING execution, reject duplicate start", task.getId());
+            if (lockKey != null) releaseLock(lockKey, lockOwner);
+            return false;
+        }
         warmTaskService.updateStatus(task.getId(), "RUNNING");
         // 启动本身就是"要跑"的新意图，作废掉之前的人工停止请求，否则下一轮恢复扫描会把它当成
         // "已被人工叫停"而拒绝补跑
@@ -205,6 +227,10 @@ public class WarmExecutionEngine {
 
         ScheduledExecutorService rateScheduler = Executors.newSingleThreadScheduledExecutor(
                 r -> new Thread(r, "warm-rate-" + task.getId()));
+        // Redis 快照、锁续租和到期收尾可能发生网络/数据库阻塞，必须与请求发射时钟隔离，
+        // 否则每秒发布实时统计会直接造成压测 TPS 抖动。
+        ScheduledExecutorService controlScheduler = Executors.newSingleThreadScheduledExecutor(
+                r -> new Thread(r, "warm-control-" + task.getId()));
 
         ScheduledFuture<?> rateFuture = rateScheduler.scheduleAtFixedRate(() -> {
             // 时间到或已被 stop，不再提交新任务（已提交的继续跑完）
@@ -235,25 +261,30 @@ public class WarmExecutionEngine {
 
         // 保存运行上下文，供 stop/live-stats/优雅停机使用
         runningMap.put(task.getId(), new RunningExecution(
-                rateFuture, rateScheduler, workers, execution.getId(),
+                rateFuture, rateScheduler, controlScheduler, workers, execution.getId(),
                 totalRequests, successCount, failCount, totalTokens, stopped,
                 startTimeMs, recentCalls, lockKey, lockOwner));
+
+        // 实时统计不再局限于本 JVM：写入短 TTL Redis 快照，前端请求落到任意 Pod 都能读到。
+        controlScheduler.scheduleAtFixedRate(() -> publishLiveStats(task.getId()),
+                0, LIVE_STATS_PUBLISH_INTERVAL_SEC, TimeUnit.SECONDS);
 
         // 执行锁是短租约（见 DynamicTaskScheduler.LOCK_TTL_SEC），运行期必须持续续租；
         // 本节点一旦崩溃就不再续租，锁很快自然过期，别的节点才能接管这个窗口。
         if (lockKey != null) {
-            rateScheduler.scheduleAtFixedRate(() -> renewLock(lockKey, lockOwner),
+            controlScheduler.scheduleAtFixedRate(() -> renewLock(lockKey, lockOwner),
                     LOCK_RENEW_INTERVAL_SEC, LOCK_RENEW_INTERVAL_SEC, TimeUnit.SECONDS);
         }
 
         // 固定时长任务：到期后由 rateScheduler 自动触发收尾
         if (!indefinite) {
-            rateScheduler.schedule(
+            controlScheduler.schedule(
                     () -> finishExecution(task.getId(), execution.getId(), "SUCCESS",
                             totalRequests, successCount, failCount, totalTokens),
                     task.getDurationSeconds() * 1000L, TimeUnit.MILLISECONDS);
         }
         // durationSeconds=-1 的长期任务：只能通过 stop() 或优雅停机结束
+        return true;
     }
 
     /**
@@ -310,19 +341,37 @@ public class WarmExecutionEngine {
      * 直接读取内存中的 AtomicLong，零 DB 开销。
      */
     public LiveStatsVO getLiveStats(Long taskId) {
-        LiveStatsVO vo = new LiveStatsVO();
         RunningExecution running = runningMap.get(taskId);
-        if (running == null) {
-            vo.setRunning(false);
-            return vo;
+        if (running != null) {
+            return snapshot(running);
         }
 
+        // 请求可能被 K8s Service 转到非执行 Pod，从 Redis 读取执行节点发布的快照。
+        try {
+            String executionId = cacheProvider.get(LIVE_STATS_TASK_POINTER_PREFIX + taskId);
+            if (executionId != null) {
+                String json = cacheProvider.get(LIVE_STATS_EXEC_PREFIX + executionId);
+                if (json != null) return objectMapper.readValue(json, LiveStatsVO.class);
+            }
+        } catch (Exception e) {
+            log.warn("[Engine] task={} read remote live stats failed: {}", taskId, e.getMessage());
+        }
+
+        LiveStatsVO vo = new LiveStatsVO();
+        vo.setRunning(false);
+        return vo;
+    }
+
+    private LiveStatsVO snapshot(RunningExecution running) {
+        LiveStatsVO vo = new LiveStatsVO();
         long total   = running.totalRequests().get();
         long success = running.successCount().get();
         long fail    = running.failCount().get();
         long tokens  = running.totalTokens().get();
         long elapsed = System.currentTimeMillis() - running.startTimeMs();
 
+        vo.setExecutionId(running.executionId());
+        vo.setNodeIp(nodeRegistry.getSelfIp());
         vo.setRunning(true);
         vo.setTotalRequests(total);
         vo.setSuccessCount(success);
@@ -343,6 +392,33 @@ public class WarmExecutionEngine {
         return vo;
     }
 
+    private void publishLiveStats(Long taskId) {
+        RunningExecution running = runningMap.get(taskId);
+        if (running == null) return;
+        try {
+            LiveStatsVO stats = snapshot(running);
+            String executionId = String.valueOf(running.executionId());
+            cacheProvider.setex(LIVE_STATS_EXEC_PREFIX + executionId,
+                    LIVE_STATS_TTL_SEC, objectMapper.writeValueAsString(stats));
+            cacheProvider.setex(LIVE_STATS_TASK_POINTER_PREFIX + taskId,
+                    LIVE_STATS_TTL_SEC, executionId);
+        } catch (Exception e) {
+            // Redis 快照失败不影响压测本身，本节点仍可直接读取内存统计。
+            log.warn("[Engine] task={} publish live stats failed: {}", taskId, e.getMessage());
+        }
+    }
+
+    private void clearLiveStats(Long taskId, Long executionId) {
+        try {
+            cacheProvider.del(LIVE_STATS_EXEC_PREFIX + executionId);
+            cacheProvider.eval(DELETE_STATS_POINTER_LUA,
+                    Collections.singletonList(LIVE_STATS_TASK_POINTER_PREFIX + taskId),
+                    Collections.singletonList(String.valueOf(executionId)));
+        } catch (Exception e) {
+            log.warn("[Engine] task={} clear live stats failed: {}", taskId, e.getMessage());
+        }
+    }
+
     // =========================================================================
     // 内部方法
     // =========================================================================
@@ -354,24 +430,29 @@ public class WarmExecutionEngine {
     private void finishExecution(Long taskId, Long executionId, String finalStatus,
                                   AtomicLong totalRequests, AtomicLong successCount,
                                   AtomicLong failCount, AtomicLong totalTokens) {
-        RunningExecution running = runningMap.remove(taskId);
-        if (running != null) {
+        RunningExecution running = runningMap.get(taskId);
+        boolean removedCurrent = running != null
+                && Objects.equals(running.executionId(), executionId)
+                && runningMap.remove(taskId, running);
+        if (removedCurrent) {
             running.stopped().set(true);
             // cancel(false)：不中断正在执行的调度任务，但不再触发新的
             running.rateFuture().cancel(false);
             // shutdownNow：向线程发送中断信号，等待线程响应（HTTP 阻塞线程可能不会立即停止）
             running.rateScheduler().shutdownNow();
+            running.controlScheduler().shutdownNow();
             running.workers().shutdownNow();
 
-            // 释放分布式锁（手动触发时 lockKey 为 null，跳过）
+            // 释放分布式锁
             if (running.lockKey() != null) {
                 releaseLock(running.lockKey(), running.lockOwner());
             }
         }
 
         // 将最终统计写回 DB
-        executionMapper.update(null, new LambdaUpdateWrapper<TaskExecutionEntity>()
+        int updated = executionMapper.update(null, new LambdaUpdateWrapper<TaskExecutionEntity>()
                 .eq(TaskExecutionEntity::getId, executionId)
+                .eq(TaskExecutionEntity::getStatus, "RUNNING")
                 .set(TaskExecutionEntity::getEndTime, LocalDateTime.now())
                 .set(TaskExecutionEntity::getTotalRequests, totalRequests.get())
                 .set(TaskExecutionEntity::getSuccessCount, successCount.get())
@@ -379,7 +460,12 @@ public class WarmExecutionEngine {
                 .set(TaskExecutionEntity::getTotalTokens, totalTokens.get())
                 .set(TaskExecutionEntity::getStatus, finalStatus));
 
-        warmTaskService.updateStatus(taskId, "IDLE");
+        clearLiveStats(taskId, executionId);
+
+        // stop 与到期回调可能在同一瞬间竞争，只有第一个终态更新生效；若已有新执行接管，不能复位为 IDLE。
+        if (updated > 0 && !hasLiveExecution(taskId)) {
+            warmTaskService.updateStatus(taskId, "IDLE");
+        }
         log.info("[Engine] task={} finished status={} requests={} tokens={}",
                 taskId, finalStatus, totalRequests.get(), totalTokens.get());
     }
@@ -531,8 +617,12 @@ public class WarmExecutionEngine {
         if (candidates.isEmpty()) return 0;
 
         List<TaskExecutionEntity> orphans = candidates.stream()
-                // 本节点内存里还有上下文 → 是本节点正在跑的，心跳可能只是刚好卡在阈值边缘
-                .filter(e -> !runningMap.containsKey(e.getTaskId()))
+                // 只能保护 runningMap 里【同一个 executionId】。旧代码按 taskId 整体跳过，导致同一任务
+                // 并发启动产生的另外两条 RUNNING 永远无法收口（本轮线上正好复现为 24/25/26 三条）。
+                .filter(e -> {
+                    RunningExecution local = runningMap.get(e.getTaskId());
+                    return local == null || !Objects.equals(local.executionId(), e.getId());
+                })
                 .collect(Collectors.toList());
         return closeAll(orphans, "节点失联或服务重启，执行被中断");
     }
@@ -592,7 +682,11 @@ public class WarmExecutionEngine {
                     .set(TaskExecutionEntity::getStatus, "FAILED")
                     .set(TaskExecutionEntity::getErrorMsg, errorMsg));
             if (rows > 0) {
-                warmTaskService.updateStatus(execution.getTaskId(), "IDLE");
+                // 同一任务若还有另一条真正存活的执行（例如升级前并发启动留下的重复行），
+                // 这里只关闭重复记录，不能把任务主状态错误复位成 IDLE。
+                if (!hasLiveExecution(execution.getTaskId())) {
+                    warmTaskService.updateStatus(execution.getTaskId(), "IDLE");
+                }
                 closed++;
             }
         }
@@ -650,6 +744,7 @@ public class WarmExecutionEngine {
      *
      * @param rateFuture    速率调度器的 Future，用于取消定时提交
      * @param rateScheduler 速率调度器本体，用于关闭
+     * @param controlScheduler Redis 快照、锁续租和到期收尾调度器，与请求发射隔离
      * @param workers       工作线程池，真正执行 HTTP 调用
      * @param executionId   task_execution 表的主键，收尾时更新该行
      * @param totalRequests 累计提交请求数
@@ -659,12 +754,13 @@ public class WarmExecutionEngine {
      * @param stopped       停止信号，速率调度器检测到后不再提交新任务
      * @param startTimeMs   启动时间戳，用于计算已运行时长和当前 TPS
      * @param recentCalls   最近 N 条调用明细（最新在前），synchronized 保护
-     * @param lockKey       Redis 锁 key，null 表示手动触发（无锁）
+     * @param lockKey       Redis 锁 key
      * @param lockOwner     持锁节点 UUID，Lua 脚本释放时用于验证归属
      */
     private record RunningExecution(
             ScheduledFuture<?> rateFuture,
             ScheduledExecutorService rateScheduler,
+            ScheduledExecutorService controlScheduler,
             ExecutorService workers,
             Long executionId,
             AtomicLong totalRequests,

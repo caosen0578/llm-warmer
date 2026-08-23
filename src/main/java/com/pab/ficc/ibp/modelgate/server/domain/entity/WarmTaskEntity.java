@@ -7,6 +7,7 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 
 @Data
 @EqualsAndHashCode(callSuper = true)
@@ -22,6 +23,18 @@ public class WarmTaskEntity extends BaseEntity {
 
     /** Cron 表达式（触发开始时间），如 "0 0 22 * * ?" */
     private String cronExpr;
+
+    /** 编辑器模式：POINT=定时触发，WINDOW=时间窗口。 */
+    private String scheduleMode;
+
+    /** 时间窗口开始时间，仅 scheduleMode=WINDOW 时有值。 */
+    private LocalTime windowStart;
+
+    /** 时间窗口结束时间，仅 scheduleMode=WINDOW 时有值。 */
+    private LocalTime windowEnd;
+
+    /** 时间窗口频率：daily / weekday / weekend。 */
+    private String windowFreq;
 
     /** 每秒总请求数（所有线程合计） */
     private Integer tps;

@@ -1,12 +1,16 @@
 package com.pab.ficc.ibp.modelgate.server.domain.vo;
 
 import lombok.Data;
+import lombok.AllArgsConstructor;
+import lombok.NoArgsConstructor;
 
 import java.util.List;
 
 @Data
 public class LiveStatsVO {
 
+    private Long executionId;
+    private String nodeIp;
     private boolean running;
     private long totalRequests;
     private long successCount;
@@ -18,6 +22,8 @@ public class LiveStatsVO {
     private List<RecentCall> recentCalls;
 
     @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
     public static class RecentCall {
         private String time;
         private boolean success;
@@ -25,12 +31,5 @@ public class LiveStatsVO {
         private int tokens;
         private String error;
 
-        public RecentCall(String time, boolean success, long latencyMs, int tokens, String error) {
-            this.time = time;
-            this.success = success;
-            this.latencyMs = latencyMs;
-            this.tokens = tokens;
-            this.error = error;
-        }
     }
 }

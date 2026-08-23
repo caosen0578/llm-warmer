@@ -187,6 +187,17 @@ public class DynamicTaskScheduler {
         return future != null && !future.isCancelled() && !future.isDone();
     }
 
+    /**
+     * 手动触发也必须走与 cron / recovery 相同的 Redis 执行锁。旧实现直接调用引擎，
+     * 与 cron、恢复扫描或另一个 Pod 的手动请求重合时会为同一任务创建多条 RUNNING 记录。
+     *
+     * @return true=本次已取得锁并启动；false=任务已在运行或正由其他节点启动
+     */
+    public boolean triggerNow(WarmTaskEntity task) {
+        if (executionEngine.isRunningOnAliveNode(task.getId())) return false;
+        return acquireLockAndExecute(task, "manual");
+    }
+
     // =========================================================================
     // 核心：分布式锁竞争
     // =========================================================================
@@ -228,8 +239,7 @@ public class DynamicTaskScheduler {
         log.info("[Scheduler] node={}({}) acquired lock for task={}[{}] via {}",
                 NODE_ID, nodeRegistry.getSelfIp(), task.getId(), task.getName(), reason);
         // 将锁信息传入引擎，运行期由引擎续租，结束时由引擎释放
-        executionEngine.execute(task, lockKey, NODE_ID);
-        return true;
+        return executionEngine.execute(task, lockKey, NODE_ID);
     }
 
     // =========================================================================

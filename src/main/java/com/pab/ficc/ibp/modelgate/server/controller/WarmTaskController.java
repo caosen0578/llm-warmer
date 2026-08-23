@@ -86,14 +86,16 @@ public class WarmTaskController {
         return Result.success(taskService.listAll());
     }
 
-    /** 手动立即触发任务（绕过 cron，直接执行一次） */
+    /** 手动立即触发任务（不等 cron，但仍走统一 Redis 执行锁） */
     @Operation(summary ="手动立即触发任务")
     @PostMapping(UrlConstant.Task.TRIGGER)
     public Result<Void> trigger(@RequestParam(name = "id") Long id) {
         WarmTaskEntity task = taskMapper.selectById(id);
         if (task == null) throw new BizException(ResultCodes.NOT_FOUND, "任务不存在");
         if (task.getEnabled() != 1) throw new BizException(ResultCodes.BIZ_ERROR, "任务已禁用");
-        executionEngine.execute(task);
+        if (!dynamicScheduler.triggerNow(task)) {
+            throw new BizException(ResultCodes.BIZ_ERROR, "任务正在运行或正在由其他节点启动，请勿重复触发");
+        }
         return Result.success(null);
     }
 

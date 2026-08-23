@@ -28,6 +28,10 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class WarmTaskServiceImpl implements WarmTaskService {
 
+    private static final String SCHEDULE_MODE_POINT = "POINT";
+    private static final String SCHEDULE_MODE_WINDOW = "WINDOW";
+    private static final List<String> WINDOW_FREQS = List.of("daily", "weekday", "weekend");
+
     private final WarmTaskMapper taskMapper;
     private final ModelEndpointMapper endpointMapper;
     private final TaskExecutionMapper executionMapper;
@@ -42,6 +46,8 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         task.setName(req.getName());
         task.setEndpointId(req.getEndpointId());
         task.setCronExpr(req.getCronExpr());
+        applyScheduleEditor(task, req.getScheduleMode(), req.getWindowStart(),
+                req.getWindowEnd(), req.getWindowFreq());
         task.setTps(req.getTps());
         task.setThreadCount(req.getThreadCount());
         task.setDurationSeconds(req.getDurationSeconds());
@@ -66,6 +72,10 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         if (req.getName() != null)            task.setName(req.getName());
         if (req.getEndpointId() != null)      task.setEndpointId(req.getEndpointId());
         if (req.getCronExpr() != null)        task.setCronExpr(req.getCronExpr());
+        if (req.getScheduleMode() != null) {
+            applyScheduleEditor(task, req.getScheduleMode(), req.getWindowStart(),
+                    req.getWindowEnd(), req.getWindowFreq());
+        }
         if (req.getTps() != null)             task.setTps(req.getTps());
         if (req.getThreadCount() != null)     task.setThreadCount(req.getThreadCount());
         if (req.getDurationSeconds() != null) task.setDurationSeconds(req.getDurationSeconds());
@@ -255,6 +265,10 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         vo.setEndpointId(t.getEndpointId());
         vo.setEndpointName(endpoint != null ? endpoint.getName() : null);
         vo.setCronExpr(t.getCronExpr());
+        vo.setScheduleMode(t.getScheduleMode());
+        vo.setWindowStart(t.getWindowStart());
+        vo.setWindowEnd(t.getWindowEnd());
+        vo.setWindowFreq(t.getWindowFreq());
         vo.setTps(t.getTps());
         vo.setThreadCount(t.getThreadCount());
         vo.setDurationSeconds(t.getDurationSeconds());
@@ -266,5 +280,33 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         vo.setCreateTime(t.getCreateTime());
         vo.setUpdateTime(t.getUpdateTime());
         return vo;
+    }
+
+    /**
+     * 保存 Cron 编辑器本身的状态。cron_expr 负责执行，下面四个字段只负责“再次编辑时原样回显”。
+     * 不能再靠 cron + duration 反推：POINT 与 WINDOW 可能生成同一条 cron，切换长期运行后窗口结束
+     * 时间也会丢失，反推天然不可靠。
+     */
+    private void applyScheduleEditor(WarmTaskEntity task, String mode,
+                                     java.time.LocalTime windowStart,
+                                     java.time.LocalTime windowEnd,
+                                     String windowFreq) {
+        String normalized = mode == null ? SCHEDULE_MODE_POINT : mode.trim().toUpperCase();
+        if (!SCHEDULE_MODE_POINT.equals(normalized) && !SCHEDULE_MODE_WINDOW.equals(normalized)) {
+            throw new BizException(ResultCodes.BIZ_ERROR, "调度模式只支持 POINT 或 WINDOW");
+        }
+        task.setScheduleMode(normalized);
+        if (SCHEDULE_MODE_WINDOW.equals(normalized)) {
+            if (windowStart == null || windowEnd == null || !WINDOW_FREQS.contains(windowFreq)) {
+                throw new BizException(ResultCodes.BIZ_ERROR, "时间窗口模式必须提供开始时间、结束时间和执行周期");
+            }
+            task.setWindowStart(windowStart);
+            task.setWindowEnd(windowEnd);
+            task.setWindowFreq(windowFreq);
+        } else {
+            task.setWindowStart(null);
+            task.setWindowEnd(null);
+            task.setWindowFreq(null);
+        }
     }
 }

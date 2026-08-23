@@ -3,6 +3,7 @@ package com.pab.ficc.ibp.modelgate.server.domain.bo;
 import lombok.Data;
 
 import jakarta.validation.constraints.NotNull;
+import java.time.LocalTime;
 
 @Data
 public class UpdateTaskRequestBO {
@@ -13,6 +14,10 @@ public class UpdateTaskRequestBO {
     private String name;
     private Long endpointId;
     private String cronExpr;
+    private String scheduleMode;
+    private LocalTime windowStart;
+    private LocalTime windowEnd;
+    private String windowFreq;
     private Integer tps;
     private Integer threadCount;
     /** -1 表示长期运行直到手动停止 */
