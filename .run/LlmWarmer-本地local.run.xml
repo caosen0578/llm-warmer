@@ -5,8 +5,7 @@
   <configuration default="false" name="LlmWarmer 本地" type="Application" factoryName="Application">
     <option name="MAIN_CLASS_NAME" value="com.pab.ficc.ibp.modelgate.server.LlmWarmerApplication" />
     <module name="llm-warmer" />
-    <!-- warm.scheduler.enabled 默认 false（业务区不参与调度），本地必须显式打开，
-         否则 cron 不注册、恢复补跑扫描也不跑，会出现"重启后任务不再继续"的假象。 -->
+    <!-- 跑批服务默认启用调度；这里仍显式写 true，确保旧版配置或外部属性覆盖时本地恢复扫描也会运行。 -->
     <option name="VM_PARAMETERS" value="-Dfile.encoding=UTF-8 -Dapp.id=llm-warmer -Dwarm.scheduler.enabled=true" />
     <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
     <method v="2">

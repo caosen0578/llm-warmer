@@ -273,20 +273,18 @@ spring:
 ### 5.1 Zone 级隔离（环境变量门控）
 
 ```yaml
-# 跑批区 Deployment — 开启调度
+# 跑批服务默认开启调度，无需注入开关
+# 明确不参与跑批的 Deployment 才设置：
 env:
   - name: WARM_SCHEDULER_ENABLED
-    value: "true"
-
-# 业务区 Deployment — 不设置或设为 false
-# 业务区 Pod 完全不注册 cron，不参与 Redis 锁竞争
+    value: "false"
 ```
 
 application.yml 对应配置：
 ```yaml
 warm:
   scheduler:
-    enabled: ${WARM_SCHEDULER_ENABLED:false}
+    enabled: ${WARM_SCHEDULER_ENABLED:true}
 ```
 
 ### 5.2 同区多节点均分（粘性分配 + Redis SETNX 分布式锁兜底）
@@ -654,7 +652,7 @@ spring:
 
 warm:
   scheduler:
-    enabled: ${WARM_SCHEDULER_ENABLED:false}
+    enabled: ${WARM_SCHEDULER_ENABLED:true}
 ```
 
 Redis / 数据源连接信息统一配置在 `application.yml` 的 `datasource.local.*` / `redis.local.*`
@@ -687,8 +685,8 @@ public class ModelGateApplication { ... }
 - [ ] `@MapperScan` 覆盖新增的 mapper 包路径
 
 **运维**
-- [ ] 跑批区 K8s Deployment 添加 `WARM_SCHEDULER_ENABLED=true` 环境变量
-- [ ] 业务区 Deployment 不设置该变量（默认 false）
+- [ ] 跑批服务无需注入调度开关，默认启用
+- [ ] 明确不参与跑批的 Deployment 显式设置 `WARM_SCHEDULER_ENABLED=false`
 - [ ] 确认跑批区与业务区共用同一个 Redis 集群（锁需要跨节点可见）
 - [ ] 确认恢复扫描（5.2.2）只在跑批区生效——它与 cron 注册共用 `warm.scheduler.enabled` 开关
 - [ ] 上线后核对一遍任务列表的「节点」列 / 执行历史的 `node_ip`：应为各 Pod 的真实 IP。

@@ -56,7 +56,7 @@ import java.util.concurrent.ScheduledFuture;
  * </ul>
  *
  * <p>Zone 隔离：
- * 业务区 Pod 设置 {@code WARM_SCHEDULER_ENABLED=false}（默认），完全不注册 cron，
+ * 不参与跑批的 Pod 显式设置 {@code WARM_SCHEDULER_ENABLED=false}，完全不注册 cron，
  * 不参与 Redis 锁竞争，对业务流量零影响。
  */
 @Slf4j
@@ -110,10 +110,10 @@ public class DynamicTaskScheduler {
 
     /**
      * Zone 级调度开关。
-     * 跑批区 Pod 通过 K8s env {@code WARM_SCHEDULER_ENABLED=true} 注入；
-     * 业务区 Pod 不设置该变量，默认 false，不注册任何 cron。
+     * 本项目定位为跑批服务，默认启用；只有明确不参与跑批的实例才设置
+     * {@code WARM_SCHEDULER_ENABLED=false}。
      */
-    @Value("${warm.scheduler.enabled:false}")
+    @Value("${warm.scheduler.enabled:true}")
     private boolean schedulerEnabled;
 
     /**

@@ -71,7 +71,7 @@ springdoc:
     path: /v3/api-docs
 
 # ===== 调度节点控制 =====
-# 生产环境通过 K8s env WARM_SCHEDULER_ENABLED=true 注入到跑批区，业务区保持默认 false
+# 本项目是跑批服务，默认启用调度与重启恢复；确实不应参与跑批的实例显式配置 WARM_SCHEDULER_ENABLED=false。
 warm:
   scheduler:
-    enabled: ${WARM_SCHEDULER_ENABLED:false}
+    enabled: ${WARM_SCHEDULER_ENABLED:true}

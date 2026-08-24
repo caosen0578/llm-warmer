@@ -69,7 +69,7 @@ public class NodeRegistry {
     @Getter
     private final String selfIp;
 
-    @Value("${warm.scheduler.enabled:false}")
+    @Value("${warm.scheduler.enabled:true}")
     private boolean schedulerEnabled;
 
     public NodeRegistry(CacheProvider cacheProvider, ObjectMapper objectMapper) {
