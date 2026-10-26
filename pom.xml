@@ -37,9 +37,22 @@
         <okhttp.version>4.12.0</okhttp.version>
         <!-- SpringDoc 2.x 适配 Spring Boot 3（1.x 仅支持 Boot 2） -->
         <springdoc.version>2.8.9</springdoc.version>
+        <spring-cloud.version>2025.0.0</spring-cloud.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <!--
       内网 framework-bom 导入：本机无内网 Maven 仓库，无法解析，故本地开发期注释掉。
@@ -84,6 +97,21 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!-- 本地微服务注册发现；consul profile 未启用时不会连接 Consul。 -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-consul-discovery</artifactId>
+        </dependency>
+        <!-- 预留服务间调用能力；具体 FeignClient 契约按业务依赖关系后续添加。 -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-openfeign</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
         <!-- ===== Apollo 配置中心（2.x 支持 Spring Boot 3 / jakarta）===== -->

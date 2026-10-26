@@ -5,6 +5,7 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration;
+import org.springframework.cloud.openfeign.EnableFeignClients;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
@@ -28,6 +29,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         DataSourceTransactionManagerAutoConfiguration.class
 })
 @EnableApolloConfig
+@EnableFeignClients(basePackages = "com.pab.ficc.ibp.modelgate.server.client")
 @EnableScheduling
 @EnableAsync
 public class LlmWarmerApplication {

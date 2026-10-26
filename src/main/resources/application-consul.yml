@@ -1,0 +1,22 @@
+spring:
+  config:
+    activate:
+      on-profile: consul
+  cloud:
+    consul:
+      enabled: true
+      host: ${CONSUL_HOST:127.0.0.1}
+      port: ${CONSUL_PORT:8500}
+      discovery:
+        enabled: true
+        register: true
+        prefer-ip-address: true
+        instance-id: ${spring.application.name}:${server.port}
+        health-check-path: ${server.servlet.context-path:}/actuator/health
+        health-check-interval: 10s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

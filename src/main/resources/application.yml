@@ -4,10 +4,26 @@
 # ============================================================
 server:
   port: 18090
+  servlet:
+    context-path: /api/llm-warmer
 
 spring:
   application:
     name: llm-warmer
+
+  # 本地启动默认连接本机 Consul，正式部署可通过 CONSUL_ENABLED=false 或环境配置覆盖。
+  cloud:
+    consul:
+      enabled: ${CONSUL_ENABLED:true}
+      host: ${CONSUL_HOST:127.0.0.1}
+      port: ${CONSUL_PORT:8500}
+      discovery:
+        enabled: ${CONSUL_ENABLED:true}
+        register: ${CONSUL_ENABLED:true}
+        prefer-ip-address: true
+        instance-id: ${spring.application.name}:${server.port}
+        health-check-path: ${server.servlet.context-path:}/actuator/health
+        health-check-interval: 10s
 
   # ===== 排除 spring-cloud-gateway 自动配置 =====
   # 运行时 classpath 上存在 spring-cloud-gateway-server（来源待 dependency:tree 确认，
@@ -33,7 +49,7 @@ spring:
 # 多环境差异通过 profile 覆盖 datasource.local.* 即可。
 datasource:
   local:
-    url: jdbc:mysql://47.119.189.29:65522/cbdb?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    url: jdbc:mysql://47.119.189.29:65522/llm?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: root
     password: no1knowS
 
