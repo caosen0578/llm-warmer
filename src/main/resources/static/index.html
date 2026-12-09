@@ -427,7 +427,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
     </div>
     <div class="modal-footer">
       <button class="btn btn-neutral" onclick="closeModal('endpointModal')">取消</button>
-      <button class="btn btn-primary" data-api="POST /api/endpoints/create  |  POST /api/endpoints/update" onclick="saveEndpoint()">保存</button>
+      <button class="btn btn-primary" data-api="POST /endpoints/create  |  POST /endpoints/update" onclick="saveEndpoint()">保存</button>
     </div>
   </div>
 </div>
@@ -552,7 +552,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
           <span class="hint">填写完整 JSON 请求体，会原样发送；max_tokens 建议设大以提升 token 产出量</span>
           <div style="display:flex;justify-content:flex-end;margin-top:8px">
             <button type="button" class="btn btn-info btn-sm" id="testBtn"
-                    data-api="POST /api/test/request"
+                    data-api="POST /test/request"
                     onclick="testRequest()">🧪 测试请求</button>
           </div>
           <!-- 测试结果面板 -->
@@ -570,7 +570,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
     </div>
     <div class="modal-footer">
       <button class="btn btn-neutral" onclick="closeModal('taskModal')">取消</button>
-      <button class="btn btn-primary" data-api="POST /api/tasks/create  |  POST /api/tasks/update" onclick="saveTask()">保存</button>
+      <button class="btn btn-primary" data-api="POST /tasks/create  |  POST /tasks/update" onclick="saveTask()">保存</button>
     </div>
   </div>
 </div>
@@ -646,7 +646,7 @@ code{background:#f1f5f9;padding:2px 6px;border-radius:4px;font-size:12px;font-fa
     <div class="live-footer">
       <span class="live-elapsed" id="liveElapsed"></span>
       <span class="live-refresh-hint">每秒自动刷新 · 最近 50 条记录</span>
-      <button class="btn btn-neutral btn-sm" data-api="GET /api/tasks/live-stats?id={id}" onclick="refreshLiveStats()">↺ 刷新</button>
+      <button class="btn btn-neutral btn-sm" data-api="GET /tasks/live-stats?id={id}" onclick="refreshLiveStats()">↺ 刷新</button>
     </div>
   </div>
 </div>
@@ -663,16 +663,24 @@ let allExecutions = [];
 const PAGE_TITLES = {endpoints:'模型端点', tasks:'预热任务', executions:'执行历史'};
 
 // ===== 工具 =====
-// 部署文根：域名部署时后端统一挂在固定文根 /backend 下（如 https://host/backend/api/...）；
-// 本地 localhost/127.0.0.1 直连后端，无文根。只按域名判断，与页面所在子目录无关。
-var CONTEXT_ROOT = '/backend';
+// 从当前静态页地址保留代理文根，服务文根仅添加一次。
+const SERVICE_PATH = '/api/llm-warmer';
+const MENU_CODES = { tasks: 'c90051000', endpoints: 'c90052000', executions: 'c90053000' };
 function base() {
-  var h = location.hostname;
-  return (h === 'localhost' || h === '127.0.0.1') ? '' : CONTEXT_ROOT;
+  const path = location.pathname;
+  const start = path.indexOf(SERVICE_PATH + '/');
+  if (start >= 0) return path.slice(0, start + SERVICE_PATH.length);
+  if (path.endsWith(SERVICE_PATH)) return path;
+  return (path.startsWith('/backend/') ? '/backend' : '') + SERVICE_PATH;
 }
 
 async function api(method, path, body) {
-  const opts = {method, headers:{'Content-Type':'application/json'}};
+  // 运维回退页沿用 4A 会话及分页面权限，服务端仍校验每个实际 URL。
+  const section = path.split('/')[1];
+  const opts = {
+    method,
+    headers: { 'Content-Type': 'application/json', 'Sys-Source': '96008', 'Authorization': MENU_CODES[section] || MENU_CODES.tasks }
+  };
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(base() + path, opts);
   const json = await res.json();
@@ -724,8 +732,8 @@ function esc(s) {
 async function loadAll() {
   try {
     const [eps, tasks] = await Promise.all([
-      api('GET', '/api/endpoints/list'),
-      api('GET', '/api/tasks/list'),
+      api('GET', '/endpoints/list'),
+      api('GET', '/tasks/list'),
     ]);
     allEndpoints = eps || [];
     allTasks = tasks || [];
@@ -768,9 +776,9 @@ function renderEndpoints(list) {
       <td>${(e.headerCount||0) > 0 ? `<span class="tag tag-orange">${e.headerCount} 个</span>` : '<span class="text-muted">—</span>'}</td>
       <td>${e.enabled===1?'<span class="tag tag-green">启用</span>':'<span class="tag tag-red">禁用</span>'}</td>
       <td style="white-space:nowrap">
-        <button class="btn btn-neutral btn-sm btn-icon" data-api="GET /api/endpoints/detail?id=${e.id}" onclick="editEndpoint(${e.id})" title="编辑">✏️</button>
-        <button class="btn btn-${e.enabled===1?'warning':'success'} btn-sm" data-api="POST /api/endpoints/update" onclick="toggleEndpoint(${e.id},${e.enabled})">${e.enabled===1?'禁用':'启用'}</button>
-        <button class="btn btn-danger btn-sm btn-icon" data-api="POST /api/endpoints/delete?id=${e.id}" onclick="delEndpoint(${e.id},'${esc(e.name)}')" title="删除">🗑</button>
+        <button class="btn btn-neutral btn-sm btn-icon" data-api="GET /endpoints/detail?id=${e.id}" onclick="editEndpoint(${e.id})" title="编辑">✏️</button>
+        <button class="btn btn-${e.enabled===1?'warning':'success'} btn-sm" data-api="POST /endpoints/update" onclick="toggleEndpoint(${e.id},${e.enabled})">${e.enabled===1?'禁用':'启用'}</button>
+        <button class="btn btn-danger btn-sm btn-icon" data-api="POST /endpoints/delete?id=${e.id}" onclick="delEndpoint(${e.id},'${esc(e.name)}')" title="删除">🗑</button>
       </td>
     </tr>`).join('');
 }
@@ -811,15 +819,15 @@ async function saveEndpoint() {
   };
   if (!body.name || !body.baseUrl) { toast('请填写必填项','error'); return; }
   try {
-    if (id) { await api('POST', '/api/endpoints/update', {...body, id: +id}); toast('端点已更新'); }
-    else { await api('POST', '/api/endpoints/create', body); toast('端点已创建'); }
+    if (id) { await api('POST', '/endpoints/update', {...body, id: +id}); toast('端点已更新'); }
+    else { await api('POST', '/endpoints/create', body); toast('端点已创建'); }
     closeModal('endpointModal'); await loadAll();
   } catch(e) { toast(e.message,'error'); }
 }
 
 async function toggleEndpoint(id, cur) {
   try {
-    await api('POST', '/api/endpoints/update', {id, enabled: cur===1?0:1});
+    await api('POST', '/endpoints/update', {id, enabled: cur===1?0:1});
     toast(cur===1?'已禁用':'已启用'); await loadAll();
   } catch(e) { toast(e.message,'error'); }
 }
@@ -827,7 +835,7 @@ async function toggleEndpoint(id, cur) {
 function delEndpoint(id, name) {
   document.getElementById('confirmMsg').textContent = `确定要删除端点「${name}」吗？`;
   document.getElementById('confirmOkBtn').onclick = async () => {
-    try { await api('POST', `/api/endpoints/delete?id=${id}`); closeModal('confirmModal'); toast('已删除'); await loadAll(); }
+    try { await api('POST', `/endpoints/delete?id=${id}`); closeModal('confirmModal'); toast('已删除'); await loadAll(); }
     catch(e) { toast(e.message,'error'); }
   };
   openModal('confirmModal');
@@ -873,7 +881,7 @@ async function loadNodes() {
   const box = document.getElementById('nodesBox');
   if (!box) return;
   try {
-    const nodes = await api('GET', '/api/nodes/list') || [];
+    const nodes = await api('GET', '/nodes/list') || [];
     if (!nodes.length) {
       box.innerHTML = `<span class="tag tag-gray">无节点注册（本节点调度未启用或 Redis 不可达）</span>`;
       return;
@@ -916,15 +924,15 @@ function renderTasks(list) {
       <td>${statusTag}</td>
       <td style="white-space:nowrap">
         ${nodeTag}
-        <button class="btn-node-reset" data-api="POST /api/tasks/reset-node?id=${t.id}" onclick="resetTaskNode(${t.id},'${esc(t.name)}')" title="重置节点绑定，下次触发时重新分配到负载最少的节点">⇄</button>
+        <button class="btn-node-reset" data-api="POST /tasks/reset-node?id=${t.id}" onclick="resetTaskNode(${t.id},'${esc(t.name)}')" title="重置节点绑定，下次触发时重新分配到负载最少的节点">⇄</button>
       </td>
       <td style="white-space:nowrap">
-        <button class="btn btn-neutral btn-sm btn-icon" data-api="GET /api/tasks/detail?id=${t.id}" onclick="editTask(${t.id})" title="编辑">✏️</button>
+        <button class="btn btn-neutral btn-sm btn-icon" data-api="GET /tasks/detail?id=${t.id}" onclick="editTask(${t.id})" title="编辑">✏️</button>
         ${running
-          ? `<button class="btn btn-warning btn-sm" data-api="POST /api/tasks/stop?id=${t.id}" onclick="stopTask(${t.id})">⏹ 停止</button>
-             <button class="btn btn-sm" style="background:#6366f1;color:#fff" data-api="GET /api/tasks/live-stats?id=${t.id}" onclick="openLiveModal(${t.id},'${esc(t.name)}')">📊 实时</button>`
-          : `<button class="btn btn-success btn-sm" data-api="POST /api/tasks/trigger?id=${t.id}" onclick="triggerTask(${t.id})">▶ 触发</button>`}
-        <button class="btn btn-danger btn-sm btn-icon" data-api="POST /api/tasks/delete?id=${t.id}" onclick="delTask(${t.id},'${esc(t.name)}')" title="删除">🗑</button>
+          ? `<button class="btn btn-warning btn-sm" data-api="POST /tasks/stop?id=${t.id}" onclick="stopTask(${t.id})">⏹ 停止</button>
+             <button class="btn btn-sm" style="background:#6366f1;color:#fff" data-api="GET /tasks/live-stats?id=${t.id}" onclick="openLiveModal(${t.id},'${esc(t.name)}')">📊 实时</button>`
+          : `<button class="btn btn-success btn-sm" data-api="POST /tasks/trigger?id=${t.id}" onclick="triggerTask(${t.id})">▶ 触发</button>`}
+        <button class="btn btn-danger btn-sm btn-icon" data-api="POST /tasks/delete?id=${t.id}" onclick="delTask(${t.id},'${esc(t.name)}')" title="删除">🗑</button>
       </td>
     </tr>`;
   }).join('');
@@ -974,7 +982,7 @@ function openTaskModal(task) {
 async function editTask(id) {
   try {
     // 编辑必须重新查详情，不能使用任务列表里的缓存快照；否则别的节点/页面刚更新后会回显旧数据。
-    const task = await api('GET', `/api/tasks/detail?id=${id}`);
+    const task = await api('GET', `/tasks/detail?id=${id}`);
     openTaskModal(task);
   } catch(e) { toast('加载任务详情失败：' + e.message, 'error'); }
 }
@@ -998,25 +1006,25 @@ async function saveTask() {
   };
   if (!body.name || !body.endpointId || !body.cronExpr || !body.requestBody) { toast('请填写必填项','error'); return; }
   try {
-    if (id) { await api('POST', '/api/tasks/update', {...body, id: +id}); toast('任务已更新'); }
-    else { await api('POST', '/api/tasks/create', body); toast('任务已创建'); }
+    if (id) { await api('POST', '/tasks/update', {...body, id: +id}); toast('任务已更新'); }
+    else { await api('POST', '/tasks/create', body); toast('任务已创建'); }
     closeModal('taskModal'); await loadAll();
   } catch(e) { toast(e.message,'error'); }
 }
 
 async function triggerTask(id) {
-  try { await api('POST', `/api/tasks/trigger?id=${id}`); toast('任务已触发'); await loadAll(); }
+  try { await api('POST', `/tasks/trigger?id=${id}`); toast('任务已触发'); await loadAll(); }
   catch(e) { toast(e.message,'error'); }
 }
 
 async function stopTask(id) {
-  try { await api('POST', `/api/tasks/stop?id=${id}`); toast('任务已停止'); await loadAll(); }
+  try { await api('POST', `/tasks/stop?id=${id}`); toast('任务已停止'); await loadAll(); }
   catch(e) { toast(e.message,'error'); }
 }
 
 async function resetTaskNode(id, name) {
   try {
-    await api('POST', `/api/tasks/reset-node?id=${id}`);
+    await api('POST', `/tasks/reset-node?id=${id}`);
     toast(`已重置「${name}」的节点绑定，下次触发将重新分配`);
     await loadAll();
   } catch(e) { toast(e.message,'error'); }
@@ -1027,7 +1035,7 @@ function resetAllNodes() {
     '确定要重置全部任务的节点绑定吗？下次触发时会按各节点负载重新分配，当前正在运行的任务不受影响。';
   document.getElementById('confirmOkBtn').onclick = async () => {
     try {
-      const n = await api('POST', '/api/tasks/reset-all-nodes');
+      const n = await api('POST', '/tasks/reset-all-nodes');
       closeModal('confirmModal');
       toast(`已重置 ${n} 个任务的节点绑定`);
       await loadAll();
@@ -1039,7 +1047,7 @@ function resetAllNodes() {
 function delTask(id, name) {
   document.getElementById('confirmMsg').textContent = `确定要删除任务「${name}」吗？运行中的任务无法删除。`;
   document.getElementById('confirmOkBtn').onclick = async () => {
-    try { await api('POST', `/api/tasks/delete?id=${id}`); closeModal('confirmModal'); toast('已删除'); await loadAll(); }
+    try { await api('POST', `/tasks/delete?id=${id}`); closeModal('confirmModal'); toast('已删除'); await loadAll(); }
     catch(e) { toast(e.message,'error'); }
   };
   openModal('confirmModal');
@@ -1053,7 +1061,7 @@ async function loadExecutions() {
   if (taskId) qs.set('taskId', taskId);
   qs.set('limit', limit);
   try {
-    allExecutions = await api('GET', '/api/executions/list?' + qs) || [];
+    allExecutions = await api('GET', '/executions/list?' + qs) || [];
     renderExecutions(allExecutions); updateExecStats(allExecutions);
     startExecPolling();
   } catch(e) { toast('加载失败: ' + e.message, 'error'); }
@@ -1076,7 +1084,7 @@ async function pollRunningExecutions() {
   let anyFinished = false;
   await Promise.all(running.map(async e => {
     try {
-      const d = await api('GET', `/api/tasks/live-stats?id=${e.taskId}`);
+      const d = await api('GET', `/tasks/live-stats?id=${e.taskId}`);
       if (!d.running) { anyFinished = true; return; }
       // 同一任务若因历史并发 bug 留下多条 RUNNING，live-stats 只属于它声明的 executionId；
       // 绝不能把同一份统计复制到所有重复行。发现不匹配就刷新列表，等待后端收口重复记录。
@@ -1225,7 +1233,7 @@ async function previewCron() {
     return;
   }
   try {
-    const times = await api('GET', `/api/tasks/cron-preview?expr=${encodeURIComponent(expr)}&count=10`) || [];
+    const times = await api('GET', `/tasks/cron-preview?expr=${encodeURIComponent(expr)}&count=10`) || [];
     if (!times.length) {
       list.innerHTML = '';
       hint.classList.add('err');
@@ -1314,7 +1322,7 @@ function closeLiveModal() {
 async function refreshLiveStats() {
   if (!liveTaskId) return;
   try {
-    const data = await api('GET', `/api/tasks/live-stats?id=${liveTaskId}`);
+    const data = await api('GET', `/tasks/live-stats?id=${liveTaskId}`);
     renderLiveStats(data);
   } catch(e) { /* keep showing last data */ }
 }
@@ -1361,7 +1369,7 @@ async function testRequest() {
   btn.disabled = true; btn.textContent = '⏳ 请求中...';
   document.getElementById('testResultPanel').style.display = 'none';
   try {
-    const result = await api('POST', '/api/test/request', {endpointId, requestBody});
+    const result = await api('POST', '/test/request', {endpointId, requestBody});
     showTestResult(result);
   } catch(e) {
     showTestResult({success:false, latencyMs:0, errorMessage:e.message});

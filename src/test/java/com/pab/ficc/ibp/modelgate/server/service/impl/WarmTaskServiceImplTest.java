@@ -18,6 +18,7 @@ import java.time.LocalTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -71,5 +72,9 @@ class WarmTaskServiceImplTest {
         assertEquals(LocalTime.of(22, 30), detail.getWindowStart());
         assertEquals(LocalTime.of(6, 15), detail.getWindowEnd());
         assertEquals("weekday", detail.getWindowFreq());
+        assertEquals("{}", detail.getRequestBody());
+
+        when(taskMapper.selectList(null)).thenReturn(List.of(saved));
+        assertNull(service.listAll().get(0).getRequestBody(), "列表权限只允许读取任务摘要");
     }
 }

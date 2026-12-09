@@ -8,7 +8,7 @@ package com.pab.ficc.ibp.modelgate.server.engine;
  * <p>两种使用场景：
  * <ul>
  *   <li><b>批量预热</b>：只关心 success / totalTokens / latencyMs，用于统计计数。</li>
- *   <li><b>测试请求</b>：还需要 responseBody / errorMessage，用于完整日志记录和前端展示。</li>
+ *   <li><b>测试请求</b>：还需要 responseBody / errorMessage，用于页面展示本次联调结果。</li>
  * </ul>
  *
  * @param success       请求是否成功（HTTP 2xx 且无网络异常）

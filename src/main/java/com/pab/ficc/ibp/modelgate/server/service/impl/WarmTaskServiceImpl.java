@@ -99,7 +99,10 @@ public class WarmTaskServiceImpl implements WarmTaskService {
     public WarmTaskVO getById(Long id) {
         WarmTaskEntity task = requireTask(id);
         ModelEndpointEntity endpoint = endpointMapper.selectById(task.getEndpointId());
-        return toVO(task, endpoint, runningNodeIps(List.of(id)).get(id));
+        WarmTaskVO detail = toVO(task, endpoint, runningNodeIps(List.of(id)).get(id));
+        // 正文只随详情返回，查看列表的角色无需获得模型请求内容。
+        detail.setRequestBody(task.getRequestBody());
+        return detail;
     }
 
     @Override
@@ -272,7 +275,6 @@ public class WarmTaskServiceImpl implements WarmTaskService {
         vo.setTps(t.getTps());
         vo.setThreadCount(t.getThreadCount());
         vo.setDurationSeconds(t.getDurationSeconds());
-        vo.setRequestBody(t.getRequestBody());
         vo.setEnabled(t.getEnabled());
         vo.setStatus(t.getStatus());
         vo.setAssignedNode(t.getAssignedNode());

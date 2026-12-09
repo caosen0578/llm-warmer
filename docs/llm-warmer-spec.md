@@ -60,13 +60,13 @@
 ### 2.4 测试请求
 
 - 入口：新增/编辑预热任务弹窗内的「🧪 测试请求」按钮
-- 接口：`POST /api/test/request`，body 含 `endpointId` + `requestBody`
-- **必须完整记录**请求体、响应体、延迟、tokens
+- 接口：`POST /test/request`，body 含 `endpointId` + `requestBody`
+- 页面可查看经当前端点调用得到的响应、耗时和 Token。常规运行日志只记录端点 ID、耗时、状态与 Token。
 - 批量预热调用路径：**不记录请求体/响应体日志**（高频调用，无意义）
 
 ### 2.5 实时监控（Live Stats）
 
-- 接口：`GET /api/tasks/live-stats?id={taskId}`
+- 接口：`GET /tasks/live-stats?id={taskId}`
 - 执行节点从内存 `AtomicLong` 取快照并每秒写入短 TTL Redis；接口落到执行 Pod 时直接读内存，
   落到其他 Pod 时读 Redis，因此 K8s Service 负载均衡不会再返回 `running=false` 和全 0
 - 返回：总请求数、成功/失败数、成功率、当前 TPS、累计 tokens、已运行时长
@@ -77,48 +77,61 @@
 
 ## 三、接口清单
 
-### 模型端点（/api/endpoints）
+接口表列出应用内路径。网关原样转发 /api/llm-warmer，后端 servlet context-path 同为 /api/llm-warmer。
+例如任务列表请求为 /api/llm-warmer/tasks/list，同域代理另有 /backend 文根时，浏览器访问 /backend/api/llm-warmer/tasks/list。
+
+### 统一前端发布
+
+1. 在 user 服务部署跑批权限校验接口，并在用户权限库执行 51_dml_llm_warmer_perm_increment_20261209.sql。为对应角色授予二级菜单及其操作。
+2. 给 user 与 llm-warmer 注入同一个 LLM_WARMER_USER_SERVICE_TOKEN（至少 32 个字符）。也可分别配置 user.llm-warmer.service-token、llm-warmer.access.service-token。此值仅用于服务调用。
+3. 部署 llm-warmer。llm-warmer.access.user-base-url 填 user 的服务内网地址和端口，应用会追加 /api/user/internal/llm-warmer/permit。
+4. 跑批管理 API 经可信网关进入，接收网关注入的 Ibp-Dih-user 和页面菜单码。服务间校验经内网直连，用户侧网关禁止访问 /internal/ 并覆盖浏览器提交的身份头。
+5. 发布 static-framework，从「模型跑批」菜单进入。验收期间可经带会话鉴权的原服务路径打开 /api/llm-warmer/index.html 作为运维回退页。
+
+跑批角色即时校验，用户服务不可达时管理请求返回权限服务暂不可用。定时调度和模型调用引擎不经过该权限检查。
+
+### 模型端点（/endpoints）
 
 | 方法 | 路径 | 说明 | 传参方式 |
 |---|---|---|---|
-| POST | `/api/endpoints/create` | 新增端点 | RequestBody |
-| POST | `/api/endpoints/update` | 更新端点 | RequestBody（含 id） |
-| POST | `/api/endpoints/delete` | 删除端点 | `?id=` |
-| GET  | `/api/endpoints/detail` | 查询单个 | `?id=` |
-| GET  | `/api/endpoints/list`   | 查询全部 | — |
+| POST | `/endpoints/create` | 新增端点 | RequestBody |
+| POST | `/endpoints/update` | 更新端点 | RequestBody（含 id） |
+| POST | `/endpoints/delete` | 删除端点 | `?id=` |
+| GET  | `/endpoints/detail` | 查询单个 | `?id=` |
+| GET  | `/endpoints/list`   | 查询全部 | — |
 
-### 预热任务（/api/tasks）
+### 预热任务（/tasks）
 
 | 方法 | 路径 | 说明 | 传参方式 |
 |---|---|---|---|
-| POST | `/api/tasks/create`     | 新增任务 | RequestBody |
-| POST | `/api/tasks/update`     | 更新任务 | RequestBody（含 id） |
-| POST | `/api/tasks/delete`     | 删除任务 | `?id=` |
-| GET  | `/api/tasks/detail`     | 查询单个 | `?id=` |
-| GET  | `/api/tasks/list`       | 查询全部 | — |
-| POST | `/api/tasks/trigger`    | 手动触发 | `?id=` |
-| POST | `/api/tasks/stop`       | 手动停止 | `?id=` |
-| GET  | `/api/tasks/running`    | 是否运行中 | `?id=` |
-| GET  | `/api/tasks/live-stats` | 实时统计 | `?id=` |
-| POST | `/api/tasks/reset-node` | 重置单个任务的节点绑定 | `?id=` |
-| POST | `/api/tasks/reset-all-nodes` | 重置全部任务的节点绑定 | — |
-| GET  | `/api/tasks/cron-preview` | 预览 Cron 接下来的执行时间点 | `?expr=&count=`（count 默认 10，上限 50） |
+| POST | `/tasks/create`     | 新增任务 | RequestBody |
+| POST | `/tasks/update`     | 更新任务 | RequestBody（含 id） |
+| POST | `/tasks/delete`     | 删除任务 | `?id=` |
+| GET  | `/tasks/detail`     | 查询单个 | `?id=` |
+| GET  | `/tasks/list`       | 查询全部 | — |
+| POST | `/tasks/trigger`    | 手动触发 | `?id=` |
+| POST | `/tasks/stop`       | 手动停止 | `?id=` |
+| GET  | `/tasks/running`    | 是否运行中 | `?id=` |
+| GET  | `/tasks/live-stats` | 实时统计 | `?id=` |
+| POST | `/tasks/reset-node` | 重置单个任务的节点绑定 | `?id=` |
+| POST | `/tasks/reset-all-nodes` | 重置全部任务的节点绑定 | — |
+| GET  | `/tasks/cron-preview` | 预览 Cron 接下来的执行时间点 | `?expr=&count=`（count 默认 10，上限 50） |
 
 > `cron-preview` 复用 Spring 的 `CronExpression`——`DynamicTaskScheduler` 注册调度用的 `CronTrigger`
 > 内部就是它，因此预览时间与真实触发时间严格一致，前端不再自行解析 cron。非法表达式返回业务错误码，
 > 错误信息即 Spring 的解析报错原文。
 
-### 执行历史（/api/executions）
+### 执行历史（/executions）
 
 | 方法 | 路径 | 说明 | 传参方式 |
 |---|---|---|---|
-| GET | `/api/executions/list` | 查询历史 | `?taskId=&limit=` |
+| GET | `/executions/list` | 查询历史 | `?taskId=&limit=` |
 
-### 测试（/api/test）
+### 测试（/test）
 
 | 方法 | 路径 | 说明 | 传参方式 |
 |---|---|---|---|
-| POST | `/api/test/request` | 单次测试调用 | RequestBody |
+| POST | `/test/request` | 单次测试调用 | RequestBody |
 
 ---
 
@@ -181,7 +194,7 @@ Update 类 BO（`domain/bo/`，前端传值给后端用 `*BO` 后缀）必须包
 ### 4.3 日志规范
 
 - **批量预热调用**：不记录 request body / response body，仅记录统计数据（高频无意义）
-- **测试请求**：完整记录
+- **测试请求**：按授权在页面展示模型调用结果，常规日志记录调用元数据
   ```
   [TestRequest] endpoint={}({}) url={} requestBody={}
   [TestRequest] SUCCESS latency={}ms tokens={} response={}
@@ -301,7 +314,7 @@ warm:
      原则选一个节点，用条件 `UPDATE ... WHERE assigned_node = 原值` 做原子抢占（先到先得，多节点
      并发判断"未绑定"时只会有一个写入成功，其余重新读库拿到实际值即可，分配收敛而非要求每次必中）。
    - 绑定关系**粘性持久化**，同一任务此后固定跑在同一节点，便于日志/监控对应排查；只有手动调用
-     `POST /api/tasks/reset-node?id=`（单个）或 `POST /api/tasks/reset-all-nodes`（全部，用于节点扩缩容后
+     `POST /tasks/reset-node?id=`（单个）或 `POST /tasks/reset-all-nodes`（全部，用于节点扩缩容后
      整体重新洗牌）清空 `assigned_node` 后，下次触发才会重新分配（重置不影响当前正在运行的执行，
      仅影响下一轮触发）。
 2. **执行互斥层（作为最终正确性保障）**：即便分配逻辑出现极端竞态（例如两个节点在同一
@@ -399,7 +412,7 @@ cron 只在**那一瞬间**触发一次。一旦触发时刻所有 Pod 都不在
 - **失联节点的绑定清理**：恢复扫描每轮先调用 `purgeDeadNodeAssignments()`，把 `assigned_node`
   指向已失联节点的任务重置为"待分配"。Pod 重建后 IP 全变，不清理的话页面会一直显示已经不存在的
   执行机，`pickLeastLoadedNode` 的负载统计也会被死 IP 污染。
-- **健康状态可见**：`GET /api/nodes/list` 返回每个注册节点的 IP、是否本机、是否健康、
+- **健康状态可见**：`GET /nodes/list` 返回每个注册节点的 IP、是否本机、是否健康、
   距上次心跳秒数、承载任务数；「预热任务」页顶部有对应的节点状态条，用于确认"当前到底哪些节点在线"。
 - **为什么用 Lua 脚本而不是新增 Java 方法**：`CacheProvider` 是刻意精简到只保留本项目已验证在内网
   真实 SDK 里存在的 5 个方法（`get`/`setex`/`del`/`set`/`eval`，见 8.5 节），新增 Java 方法名有真实

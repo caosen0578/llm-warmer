@@ -1,5 +1,6 @@
 package com.pab.ficc.ibp.modelgate.server.controller;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.pab.ficc.ibp.tool.exception.BizException;
 import com.pab.ficc.ibp.web.result.Result;
 import com.pab.ficc.ibp.modelgate.server.common.ResultCodes;
@@ -85,6 +86,19 @@ public class WarmTaskController {
     public Result<List<WarmTaskVO>> list() {
         return Result.success(taskService.listAll());
     }
+
+    /** 执行历史只需任务 ID 和名称，历史查看角色不需要获得调度配置或模型请求正文。 */
+    @Operation(summary = "查询执行历史的任务筛选项")
+    @GetMapping(UrlConstant.Task.OPTIONS)
+    public Result<List<TaskOption>> options() {
+        var tasks = taskMapper.selectList(Wrappers.<WarmTaskEntity>lambdaQuery()
+                .select(WarmTaskEntity::getId, WarmTaskEntity::getName)
+                .orderByAsc(WarmTaskEntity::getName, WarmTaskEntity::getId));
+        return Result.success(tasks.stream().map(task -> new TaskOption(task.getId(), task.getName())).toList());
+    }
+
+    /** 历史记录筛选下拉项。 */
+    public record TaskOption(Long id, String name) {}
 
     /** 手动立即触发任务（不等 cron，但仍走统一 Redis 执行锁） */
     @Operation(summary ="手动立即触发任务")

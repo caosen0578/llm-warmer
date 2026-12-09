@@ -26,23 +26,20 @@ public class TestController {
     private final LlmHttpClient llmHttpClient;
     private final ModelEndpointService endpointService;
 
-    /** 发起单次测试请求，完整记录请求体和响应内容，便于验证端点连通性 */
-    @Operation(summary = "发起单次测试请求，完整记录请求体和响应内容")
+    /** 发起单次测试请求，向获授权的操作人返回诊断结果。 */
+    @Operation(summary = "发起单次模型测试请求")
     @PostMapping(UrlConstant.Test.REQUEST)
     public Result<TestResponseVO> testRequest(@Valid @RequestBody TestRequestBO req) {
         ModelEndpointEntity endpoint = endpointService.getEntityById(req.getEndpointId());
 
-        log.info("[TestRequest] endpoint={}({}) url={} requestBody={}",
-                endpoint.getId(), endpoint.getName(), endpoint.getBaseUrl(), req.getRequestBody());
-
         CallResult result = llmHttpClient.call(endpoint, req.getRequestBody());
 
+        // 对话正文仅随本次测试返回。常规日志保留端点、调用结果与耗时。
         if (result.success()) {
-            log.info("[TestRequest] SUCCESS latency={}ms tokens={} response={}",
-                    result.latencyMs(), result.totalTokens(), result.responseBody());
+            log.info("[TestRequest] endpointId={} success=true latency={}ms tokens={}",
+                    endpoint.getId(), result.latencyMs(), result.totalTokens());
         } else {
-            log.warn("[TestRequest] FAILED latency={}ms error={}",
-                    result.latencyMs(), result.errorMessage());
+            log.warn("[TestRequest] endpointId={} success=false latency={}ms", endpoint.getId(), result.latencyMs());
         }
 
         TestResponseVO vo = new TestResponseVO();
