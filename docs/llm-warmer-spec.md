@@ -82,13 +82,12 @@
 
 ### 统一前端发布
 
-1. 在 user 服务部署跑批权限校验接口，并在用户权限库执行 51_dml_llm_warmer_perm_increment_20261209.sql。为对应角色授予二级菜单及其操作。
-2. 给 user 与 llm-warmer 注入同一个 LLM_WARMER_USER_SERVICE_TOKEN（至少 32 个字符）。也可分别配置 user.llm-warmer.service-token、llm-warmer.access.service-token。此值仅用于服务调用。
-3. 部署 llm-warmer。llm-warmer.access.user-base-url 填 user 的服务内网地址和端口，应用会追加 /api/user/internal/llm-warmer/permit。
-4. 跑批管理 API 经可信网关进入，接收网关注入的 Ibp-Dih-user 和页面菜单码。服务间校验经内网直连，用户侧网关禁止访问 /internal/ 并覆盖浏览器提交的身份头。
-5. 发布 static-framework，从「模型跑批」菜单进入。验收期间可经带会话鉴权的原服务路径打开 /api/llm-warmer/index.html 作为运维回退页。
+1. 首次开通时在用户权限库执行 `51_dml_llm_warmer_perm_increment_20261209.sql`。为对应角色授予二级菜单及所需操作。
+2. 应用网关为 `/api/llm-warmer/**` 登记路由，按 `96008` 的会话、菜单码和 URL 执行统一授权。先用有权限和无权限的账号分别验证放行与拒绝。
+3. 部署新版 `llm-warmer`，服务端口仅开放给应用网关和受信运维网络。升级自专用校验版本时，待跑批实例全部更新后再发布移除专用接口的 `user` 版本。
+4. 发布 `static-framework`，从「模型跑批」菜单进入。联调时也可以通过网关打开 `/api/llm-warmer/index.html`。定时调度和模型调用引擎在应用内独立运行。
 
-跑批角色即时校验，用户服务不可达时管理请求返回权限服务暂不可用。定时调度和模型调用引擎不经过该权限检查。
+本地联调使用 `gateway` 中配置了 `feature-sys-source: 96008` 的路由，通过 Consul 和共享用户 Feign 合同查询权限。网关构建前先在 `user` 项目安装 `user-api` 模块到本地 Maven 仓库。
 
 ### 模型端点（/endpoints）
 
